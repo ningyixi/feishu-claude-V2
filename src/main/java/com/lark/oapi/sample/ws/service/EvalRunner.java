@@ -303,7 +303,7 @@ public final class EvalRunner {
         StringBuilder head = new StringBuilder();
         StringBuilder tail = new StringBuilder();
         final long[] totalChars = {0};
-        Thread reader = Thread.ofVirtual().name("eval-run-read").start(() -> {
+        Thread reader = BlockingIoThreads.start("eval-run-read", () -> {   // 长驻管道读=平台线程（12-01，见 BlockingIoThreads）
             try (java.io.BufferedReader r = new java.io.BufferedReader(
                     new java.io.InputStreamReader(p.getInputStream(), cs))) {
                 String line;

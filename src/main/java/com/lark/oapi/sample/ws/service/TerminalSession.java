@@ -203,8 +203,10 @@ public class TerminalSession {
         lastEventTime = System.currentTimeMillis();
 
         alive = true;   // 必须先于 reader 线程置位，否则 readerLoop 首次检查 alive 可能直接退出
-        Thread.ofVirtual().name("stderr-" + sessionKey).start(this::readStderr);
-        readerThread = Thread.ofVirtual().name("reader-" + sessionKey).start(this::readerLoop);
+        // 长驻管道读必须平台线程（BlockingIoThreads/12-01：JDK21 虚拟线程阻塞 Windows
+        // 子进程管道会永久钉死 FJP 载体，11 会话即耗尽调度器 → 机器人全网静默）
+        BlockingIoThreads.start("stderr-" + sessionKey, this::readStderr);
+        readerThread = BlockingIoThreads.start("reader-" + sessionKey, this::readerLoop);
 
         alive = true;
         log.info("[Terminal] 常驻进程已启动: key={}, pid={}", sessionKey, process.pid());
@@ -589,7 +591,8 @@ public class TerminalSession {
     private void readerLoop() {
         try {
             String line;
-            // 阻塞 readLine 跑在专用虚拟线程上（不再用 supplyAsync + commonPool，杜绝并发读流）
+            // 阻塞 readLine 跑在每会话独占的平台守护线程上（12-01 起，见 BlockingIoThreads；
+            // "独占读流、不用 commonPool"的本意不变——变的只是线程载体模型）
             while (alive && process != null && process.isAlive() && (line = reader.readLine()) != null) {
                 line = line.trim();
                 if (line.isEmpty()) continue;

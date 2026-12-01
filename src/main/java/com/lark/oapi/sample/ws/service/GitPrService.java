@@ -302,7 +302,7 @@ public class GitPrService {
         }
         p.getOutputStream().close();
         StringBuilder out = new StringBuilder();
-        Thread reader = Thread.ofVirtual().start(() -> {
+        Thread reader = BlockingIoThreads.start("git-pr-read", () -> {   // 长驻管道读=平台线程（12-01，见 BlockingIoThreads）
             try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String l;
                 while ((l = br.readLine()) != null) if (out.length() < 50_000) out.append(l).append('\n');

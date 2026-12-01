@@ -1035,9 +1035,10 @@ public class EmployeeService {
             stdin.flush();
         } catch (Exception ignored) {}
 
-        // 输出读取放独立虚拟线程（default charset：中文 Windows cmd = GBK，git 输出 ASCII 兼容）
+        // 输出读取放独立线程（平台守护，12-01 见 BlockingIoThreads；
+        // default charset：中文 Windows cmd = GBK，git 输出 ASCII 兼容）
         StringBuilder out = new StringBuilder();
-        Thread reader = Thread.ofVirtual().name("emp-shell-read").start(() -> {
+        Thread reader = BlockingIoThreads.start("emp-shell-read", () -> {
             try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
                     p.getInputStream(), java.nio.charset.Charset.defaultCharset()))) {
                 String line;

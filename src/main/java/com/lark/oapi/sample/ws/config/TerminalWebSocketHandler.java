@@ -102,7 +102,8 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             sendJson(session, "connected", "instanceId", instanceId);
 
             // 启动读取线程，持续读取 PTY 输出并推送给前端
-            Thread.ofVirtual().name("pty-reader-" + wsId).start(() -> {
+            // （12-01：长驻管道读必须平台线程，见 BlockingIoThreads——虚拟线程会永久钉死载体）
+            com.lark.oapi.sample.ws.service.BlockingIoThreads.start("pty-reader-" + wsId, () -> {
                 try {
                     char[] buf = new char[4096];
                     int len;
