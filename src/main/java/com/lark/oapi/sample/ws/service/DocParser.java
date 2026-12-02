@@ -302,7 +302,7 @@ public final class DocParser {
         } catch (Exception e) {
             return new LarkFetch("FAILED", "", "lark-cli 输出不是 JSON: " + briefish(stdout));
         }
-        if (o.has("ok") && o.get("ok").getAsBoolean()) {
+        if (o.has("ok") && o.get("ok").isJsonPrimitive() && o.get("ok").getAsBoolean()) {
             if (o.has("data") && o.get("data").isJsonObject()
                     && o.getAsJsonObject("data").has("document") && o.getAsJsonObject("data").get("document").isJsonObject()) {
                 JsonObject doc = o.getAsJsonObject("data").getAsJsonObject("document");
@@ -332,14 +332,22 @@ public final class DocParser {
 
     /** 飞书文档链接 → Markdown（R2 原语）。CLI=cmd.exe /c lark-cli.cmd docs +fetch …；超时 120s 杀树 */
     public static Fetched fetchFeishuDocToMarkdown(String url) throws IOException {
-        assertSafeUrl(url);
+        if (url == null || url.isBlank()) throw new IOException("飞书文档链接为空");
+        // 纵深防御：即使上游强制 type=feishu_doc 绕过 detectSourceType，本原语也只认真飞书域名——
+        // 任意 URL 不喂给 lark-cli。域名/字符校验纯本地先行，SSRF 闸（含 DNS）断后：畸形输入零网络即失败
+        if (!isFeishuDocUrl(url.strip().toLowerCase())) {
+            throw new IOException("仅支持飞书文档链接（https，feishu.cn / larksuite.com 及其子域）: " + url);
+        }
         URI u;
         try { u = new URI(url.strip()); } catch (URISyntaxException e) { throw new IOException("飞书文档链接非法: " + url); }
-        // 只保留 scheme://host/path：文档 token 在 path，query/fragment 全剥——顺带清空 cmd 元字符风险面
+        // 只保留 scheme://host/path：文档 token 在 path，query/fragment 全剥——顺带清空 cmd 元字符风险面。
+        // % 也不放行：getPath/getHost 已做过百分号解码，合法链接不会残留字面 %；而 cmd.exe 会对参数做
+        // %VAR% 环境变量展开（%25 双重编码即可穿过 URI 校验还原出 %OS% 等），字符级掐死才可靠
         String clean = u.getScheme() + "://" + u.getHost() + (u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath());
-        if (!clean.matches("[A-Za-z0-9:/._~%+\\-]+")) {
+        if (!clean.matches("[A-Za-z0-9:/._~+\\-]+")) {
             throw new IOException("飞书文档链接含 CLI 参数不支持的字符（防 cmd.exe 参数注入，已拒绝）: " + url);
         }
+        assertSafeUrl(url);
         List<String> cmd = new ArrayList<>();
         String cli = resolveNpmCmd("lark-cli");
         if (System.getProperty("os.name", "").toLowerCase().contains("win")) {

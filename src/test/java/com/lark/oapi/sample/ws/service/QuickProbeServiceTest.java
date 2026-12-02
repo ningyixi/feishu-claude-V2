@@ -465,6 +465,7 @@ class QuickProbeServiceTest {
     @Test void detectTypeMapsSourceLines() {
         assertEquals("url", QuickProbeService.detectType("https://docs.acme.com/api"));
         assertEquals("url", QuickProbeService.detectType("HTTP://docs.acme.com"));
+        assertEquals("feishu_doc", QuickProbeService.detectType("https://x.feishu.cn/docx/AbCd123"));
         assertEquals("pdf", QuickProbeService.detectType("D:\\docs\\api.PDF"));
         assertEquals("md", QuickProbeService.detectType("/tmp/api.md"));
         assertEquals("md", QuickProbeService.detectType("/tmp/api.txt"));
@@ -542,6 +543,13 @@ class QuickProbeServiceTest {
         var h3 = new Harness();
         h3.service.starter = r -> { };
         assertDoesNotThrow(() -> h3.service.create("acme", null, 5L, List.of(htm.toString()), false, null, null));
+        // 12-02：飞书文档链接走 URL 语义免存在性检查——接口建档与临时需求/工作台KB 三入口一致
+        // （漏修时 Paths.get("https://…") 在 Windows 抛 InvalidPathException，建档直接 500）
+        var h4 = new Harness();
+        h4.service.starter = r -> { };
+        SupplierJob j4 = assertDoesNotThrow(
+                () -> h4.service.create("acme", null, 5L, List.of("https://x.feishu.cn/docx/AbCd123"), false, null, null));
+        assertTrue(j4.getDocsJson().contains("x.feishu.cn/docx/AbCd123"), j4.getDocsJson());
     }
 
     // ===== html 来源进 KB 段流水线：入库为 html 类型（非 pdf）且触发解析 =====

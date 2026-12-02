@@ -2,6 +2,8 @@ package com.lark.oapi.sample.ws.service;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -93,5 +95,29 @@ class DocParserFeishuDocTest {
 
         DocParser.LarkFetch blank = DocParser.classifyLarkFetch("   ");
         assertEquals("FAILED", blank.kind());
+    }
+
+    @Test
+    void malformedJsonShapesStayFailedWithoutThrowing() {
+        // ok 为 null/对象、顶层数组、顶层字符串——都必须是 FAILED 返回值，不许抛运行时异常
+        // （getAsBoolean 对非 primitive 抛 UnsupportedOperationException，曾漏出 try 块）
+        assertEquals("FAILED", DocParser.classifyLarkFetch("{\"ok\":null}").kind());
+        assertEquals("FAILED", DocParser.classifyLarkFetch("{\"ok\":{},\"error\":{}}").kind());
+        assertEquals("FAILED", DocParser.classifyLarkFetch("[1,2,3]").kind());
+        assertEquals("FAILED", DocParser.classifyLarkFetch("\"just a string\"").kind());
+    }
+
+    // ===== AC3 fetchFeishuDocToMarkdown：入口拒绝（域名闸/字符白名单纯本地先行，零网络零进程） =====
+
+    @Test
+    void fetchRejectsNonFeishuAndCliInjectionChars() {
+        // 非 URL / 空值 / 非飞书域名（即使强制 type=feishu_doc 也不喂给 lark-cli）
+        assertThrows(IOException.class, () -> DocParser.fetchFeishuDocToMarkdown("D:\\docs\\会议纪要.docx"));
+        assertThrows(IOException.class, () -> DocParser.fetchFeishuDocToMarkdown("   "));
+        assertThrows(IOException.class, () -> DocParser.fetchFeishuDocToMarkdown("https://docs.example.com/api"));
+        // cmd 元字符（&）、参数切分（空格经 URI 即非法）、%VAR% 环境变量展开面（%25 双重编码还原 %OS%）
+        assertThrows(IOException.class, () -> DocParser.fetchFeishuDocToMarkdown("https://x.feishu.cn/a&b"));
+        assertThrows(IOException.class, () -> DocParser.fetchFeishuDocToMarkdown("https://x.feishu.cn/docx/a b"));
+        assertThrows(IOException.class, () -> DocParser.fetchFeishuDocToMarkdown("https://x.feishu.cn/%25OS%25"));
     }
 }
