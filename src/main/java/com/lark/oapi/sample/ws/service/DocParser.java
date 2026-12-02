@@ -367,7 +367,8 @@ public final class DocParser {
             p.destroyForcibly();
             throw new IOException("lark-cli 读取被中断，可点「重新解析」重试");
         }
-        LarkFetch r = classifyLarkFetch(so.toString());
+        // lark-cli 失败时错误 JSON 走 stderr、stdout 留空（12-02 假链接实测 exit=1）——按流回退判定
+        LarkFetch r = classifyLarkFetch(so.toString().isBlank() ? se.toString() : so.toString());
         switch (r.kind()) {
             case "OK" -> {
                 String md = r.content().strip();
