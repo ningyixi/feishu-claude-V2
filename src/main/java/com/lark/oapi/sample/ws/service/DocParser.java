@@ -1,5 +1,8 @@
 package com.lark.oapi.sample.ws.service;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.vladsch.flexmark.html2md.converter.FlexmarkHtmlConverter;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -20,6 +23,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 供应商知识库解析管线（R2，Java 移植自"内容获取 → 文本提取与清洗 → 分块存储"参考方案）：
@@ -57,7 +63,7 @@ public final class DocParser {
 
     /** 支持「点解析」异步机析的条目类型（reparse 白名单与两条流水线的触发白名单共用，防再走散） */
     public static final java.util.List<String> PARSABLE_TYPES =
-            java.util.List.of("url", "pdf", "html", "md", "docx", "pptx", "xlsx", "doc");
+            java.util.List.of("url", "pdf", "html", "md", "docx", "pptx", "xlsx", "doc", "feishu_doc");
 
     /**
      * 文档来源行 → KB 条目类型（11-23-kb-office-documents O3：三入口同一判定）。
@@ -69,6 +75,7 @@ public final class DocParser {
     public static String detectSourceType(String line) {
         String v = line == null ? "" : line.strip();
         String low = v.toLowerCase();
+        if (isFeishuDocUrl(low)) return "feishu_doc";   // 12-02：飞书/Lark 文档链接走 lark-cli 读取，不是普通网页抓取
         if (low.startsWith("http://") || low.startsWith("https://")) return "url";
         if (low.endsWith(".pdf")) return "pdf";
         if (low.endsWith(".html") || low.endsWith(".htm")) return "html";
@@ -257,6 +264,145 @@ public final class DocParser {
     private static String softNotFoundHint(String url) {
         return "页面内容形如 404 兜底页（URL 可能不是真实页面路径；GitBook 类站点可查站点 llms.txt"
                 + " 索引或在真实页面内确认 .md 地址）: " + url;
+    }
+
+    // ===== 飞书需求文档（12-02-kb-lark-cli）：lark-cli 只读拉正文 =====
+
+    /**
+     * https 且 host 恰为 feishu.cn / larksuite.com 或其子域。host 用 URI 解析后比较，
+     * `feishu.cn.evil.com`（后缀伪装）与 `x.feishu.cn@evil.com`（userinfo 绕过）都不命中；
+     * 仅 https（飞书文档无 http 形态）。
+     */
+    static boolean isFeishuDocUrl(String lowerUrl) {
+        if (!lowerUrl.startsWith("https://")) return false;
+        try {
+            String host = new URI(lowerUrl).getHost();
+            if (host == null) return false;
+            return host.equals("feishu.cn") || host.endsWith(".feishu.cn")
+                    || host.equals("larksuite.com") || host.endsWith(".larksuite.com");
+        } catch (URISyntaxException e) { return false; }
+    }
+
+    /** classifyLarkFetch 判定结果：kind = OK | NEED_LOGIN | FAILED */
+    public record LarkFetch(String kind, String content, String errorBrief) {}
+
+    /** 卡点文案（R2）：必须自带可复制的登录命令，且与"文档没权限/其它错误"（FAILED）严格分开（R5） */
+    static final String LARK_LOGIN_HINT =
+            "⏸ lark-cli 用户身份未登录或授权已过期：在后端服务器执行 `lark-cli auth login` 完成授权，然后点「重新解析」即可带回正文。";
+
+    /**
+     * lark-cli docs +fetch 的 stdout → 三分支。样本形态=12-02 对 didatravel.feishu.cn
+     * 实测输出（夹具见 DocParserFeishuDocTest）；ok=true 但无正文按 FAILED——不许空文冒充成功。
+     */
+    static LarkFetch classifyLarkFetch(String stdout) {
+        if (stdout == null || stdout.isBlank()) return new LarkFetch("FAILED", "", "lark-cli 无任何输出");
+        JsonObject o;
+        try {
+            o = JsonParser.parseString(stdout).getAsJsonObject();
+        } catch (Exception e) {
+            return new LarkFetch("FAILED", "", "lark-cli 输出不是 JSON: " + briefish(stdout));
+        }
+        if (o.has("ok") && o.get("ok").getAsBoolean()) {
+            if (o.has("data") && o.get("data").isJsonObject()
+                    && o.getAsJsonObject("data").has("document") && o.getAsJsonObject("data").get("document").isJsonObject()) {
+                JsonObject doc = o.getAsJsonObject("data").getAsJsonObject("document");
+                if (doc.has("content") && doc.get("content").isJsonPrimitive() && !doc.get("content").getAsString().isBlank()) {
+                    return new LarkFetch("OK", doc.get("content").getAsString(), "");
+                }
+            }
+            return new LarkFetch("FAILED", "", "lark-cli 返回 ok=true 但没有文档正文");
+        }
+        String type = "", msg;
+        if (o.has("error") && o.get("error").isJsonObject()) {
+            JsonObject err = o.getAsJsonObject("error");
+            type = err.has("type") && err.get("type").isJsonPrimitive() ? err.get("type").getAsString() : "";
+            msg = err.has("message") && err.get("message").isJsonPrimitive() ? err.get("message").getAsString() : "";
+        } else {
+            msg = briefish(stdout);
+        }
+        if ("authentication".equals(type)) return new LarkFetch("NEED_LOGIN", "", LARK_LOGIN_HINT + "（原始: " + briefish(msg) + "）");
+        return new LarkFetch("FAILED", "", "lark-cli 读取失败: " + briefish(type + " " + msg));
+    }
+
+    private static String briefish(String s) {
+        if (s == null) return "";
+        String t = s.strip().replaceAll("\\s+", " ");
+        return t.length() > 180 ? t.substring(0, 180) + "…" : t;
+    }
+
+    /** 飞书文档链接 → Markdown（R2 原语）。CLI=cmd.exe /c lark-cli.cmd docs +fetch …；超时 120s 杀树 */
+    public static Fetched fetchFeishuDocToMarkdown(String url) throws IOException {
+        assertSafeUrl(url);
+        URI u;
+        try { u = new URI(url.strip()); } catch (URISyntaxException e) { throw new IOException("飞书文档链接非法: " + url); }
+        // 只保留 scheme://host/path：文档 token 在 path，query/fragment 全剥——顺带清空 cmd 元字符风险面
+        String clean = u.getScheme() + "://" + u.getHost() + (u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath());
+        if (!clean.matches("[A-Za-z0-9:/._~%+\\-]+")) {
+            throw new IOException("飞书文档链接含 CLI 参数不支持的字符（防 cmd.exe 参数注入，已拒绝）: " + url);
+        }
+        List<String> cmd = new ArrayList<>();
+        String cli = resolveNpmCmd("lark-cli");
+        if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
+            cmd.add("cmd.exe"); cmd.add("/c"); cmd.add(cli);
+        } else {
+            cmd.add(cli);
+        }
+        cmd.add("docs"); cmd.add("+fetch"); cmd.add("--doc"); cmd.add(clean);
+        cmd.add("--as"); cmd.add("user"); cmd.add("--doc-format"); cmd.add("markdown");
+        Process p = new ProcessBuilder(cmd).start();
+        StringBuilder so = new StringBuilder(), se = new StringBuilder();
+        // 读流线程=BlockingIoThreads（12-01 教训：管道长驻读禁用虚拟线程）
+        Thread r1 = BlockingIoThreads.start("lark-fetch-out", () -> drain(p.getInputStream(), so));
+        Thread r2 = BlockingIoThreads.start("lark-fetch-err", () -> drain(p.getErrorStream(), se));
+        try {
+            if (!p.waitFor(120, TimeUnit.SECONDS)) {
+                TerminalSession.killDescendants(p);
+                p.destroyForcibly();
+                throw new IOException("lark-cli 读取超时（120s）：文档过大或网络异常，可稍后点「重新解析」重试");
+            }
+            r1.join(3000); r2.join(3000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            TerminalSession.killDescendants(p);
+            p.destroyForcibly();
+            throw new IOException("lark-cli 读取被中断，可点「重新解析」重试");
+        }
+        LarkFetch r = classifyLarkFetch(so.toString());
+        switch (r.kind()) {
+            case "OK" -> {
+                String md = r.content().strip();
+                java.util.regex.Matcher tm = java.util.regex.Pattern.compile("(?im)^<title>([^<]+)</title>").matcher(md);
+                String title = tm.find() ? tm.group(1).strip() : firstHeadingOr(md, url);
+                return new Fetched(header("来源飞书文档", url) + chunk(md + "\n"), title, url);
+            }
+            case "NEED_LOGIN" -> throw new IOException(r.errorBrief());
+            default -> {
+                String brief = r.errorBrief().isBlank()
+                        ? "lark-cli exit=" + p.exitValue() + " stderr: " + briefish(se.toString()) : r.errorBrief();
+                throw new IOException(brief);
+            }
+        }
+    }
+
+    /** npm 全局 CLI 在 Windows 只有 .cmd 壳：扫 PATH 取绝对路径（TerminalSession.resolveCommand 同思路） */
+    private static String resolveNpmCmd(String name) {
+        String path = System.getenv("PATH");
+        if (path != null) {
+            for (String dir : path.split(java.io.File.pathSeparator)) {
+                if (dir.isBlank()) continue;
+                String ext = System.getProperty("os.name", "").toLowerCase().contains("win") ? ".cmd" : "";
+                java.io.File f = new java.io.File(dir, name + ext);
+                if (f.exists()) return f.getAbsolutePath();
+            }
+        }
+        return name;
+    }
+
+    private static void drain(InputStream in, StringBuilder sink) {
+        try (InputStream s = in) {
+            byte[] all = s.readAllBytes();
+            synchronized (sink) { sink.append(new String(all, StandardCharsets.UTF_8)); }
+        } catch (IOException ignored) {}
     }
 
     // ===== 站点抓取原语（11-03-kb-site-crawl） =====

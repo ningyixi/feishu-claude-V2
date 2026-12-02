@@ -489,6 +489,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
  * 聊天记录/笔记是"内容即材料"，登记即已解析（DONE）。disabled=Wiki 编译推进中（后端同一把串行闸兜底）。
  */
 function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
+  const [feishuDoc, setFeishuDoc] = useState('')   // 12-02：需求文档（飞书链接）显式入口
   const [docSources, setDocSources] = useState('')
   const [chat, setChat] = useState('')
   const [chatTitle, setChatTitle] = useState('')
@@ -497,7 +498,7 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
   const [noteRaw, setNoteRaw] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const hasInput = !!(docSources.trim() || chat.trim() || noteSummary.trim() || noteRaw.trim())
+  const hasInput = !!(docSources.trim() || feishuDoc.trim() || chat.trim() || noteSummary.trim() || noteRaw.trim())
 
   async function submit() {
     if (saving || disabled) return
@@ -505,7 +506,9 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
     setSaving(true)
     try {
       const body = {}
-      if (docSources.trim()) body.docSources = docSources
+      // 需求文档与文档来源同通道提交（后端 detectSourceType 自动归 feishu_doc，双入口同一判定）
+      const docsAll = [feishuDoc.trim(), docSources.trim()].filter(Boolean).join('\n')
+      if (docsAll) body.docSources = docsAll
       if (chat.trim()) {
         body.chat = chat
         if (chatTitle.trim()) body.chatTitle = chatTitle.trim()
@@ -531,7 +534,7 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
       } else {
         showToast(`材料都已在知识库中（去重跳过 ${dup} 项）`, 'success')
       }
-      setDocSources(''); setChat(''); setChatTitle(''); setNoteTitle(''); setNoteSummary(''); setNoteRaw('')
+      setDocSources(''); setFeishuDoc(''); setChat(''); setChatTitle(''); setNoteTitle(''); setNoteSummary(''); setNoteRaw('')
       onAppended?.()
     } catch (e) {
       showToast(e.message, 'error')
@@ -553,9 +556,20 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 12, marginTop: 12 }}>
+        {/* 需求文档（12-02-kb-lark-cli）：飞书 docx/wiki 链接 → lark-cli 拉正文；未登录时条目行卡点给登录命令 */}
+        <div className="form-group" style={{ margin: 0 }}>
+          <label className="form-label">需求文档（飞书文档链接，用 lark-cli 读取正文入库）</label>
+          <input className="form-input" data-append-feishu-doc type="url"
+            placeholder="https://xxx.feishu.cn/docx/… 或 https://xxx.feishu.cn/wiki/…"
+            value={feishuDoc} disabled={disabled} onChange={e => setFeishuDoc(e.target.value)} />
+          <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 6 }}>
+            添加后点「解析」拉取；若 lark-cli 未登录，条目会给出 <b>lark-cli auth login</b> 指引，登录后点「重新解析」即可。
+          </div>
+        </div>
+
         {/* 文档来源（多行） */}
         <div className="form-group" style={{ margin: 0 }}>
-          <label className="form-label">文档来源（每行一条：http(s) 链接 / .pdf / .html / .md/.txt / .docx/.pptx/.xlsx/.doc 本地路径，类型自动判定）</label>
+          <label className="form-label">文档来源（每行一条：http(s) 链接 / 飞书文档链接 / .pdf / .html / .md/.txt / .docx/.pptx/.xlsx/.doc 本地路径，类型自动判定）</label>
           <textarea className="form-input" data-append-docs rows={4}
             style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, resize: 'vertical' }}
             placeholder={'https://docs.supplier.com/api-v2\nD:\\docs\\补充说明.docx'}

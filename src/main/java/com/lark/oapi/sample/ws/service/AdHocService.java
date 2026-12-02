@@ -215,7 +215,8 @@ public class AdHocService {
                 throw new IllegalArgumentException("单条文档来源过长（≤" + MAX_SOURCE_LINE_CHARS + " 字符）");
             }
             String type = detectType(value);
-            if (!"url".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+            if (!"url".equals(type) && !"feishu_doc".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+                // 12-02：飞书链接值不是本地文件，走 URL 语义免存在性检查
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);
             }
         }
@@ -374,7 +375,8 @@ public class AdHocService {
                 throw new IllegalArgumentException("单条文档来源过长（≤" + MAX_SOURCE_LINE_CHARS + " 字符）");
             }
             String type = detectType(value);
-            if (!"url".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+            if (!"url".equals(type) && !"feishu_doc".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+                // 12-02：飞书链接值不是本地文件，走 URL 语义免存在性检查
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);
             }
         }

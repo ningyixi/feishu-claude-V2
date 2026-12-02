@@ -99,6 +99,12 @@ public class SupplierKbService {
                 }
                 repo.save(e);
             }
+            case "feishu_doc" -> {                       // 12-02：飞书需求文档，解析走 lark-cli 只读拉取
+                DocParser.assertSafeUrl(value.trim());
+                e.setSource(value.trim());
+                e.setStatus("RAW");
+                repo.save(e);
+            }
             case "pdf" -> {
                 Path p = Paths.get(value.trim());
                 if (!Files.isRegularFile(p)) throw new IllegalArgumentException("PDF 文件不存在: " + value);
@@ -188,10 +194,10 @@ public class SupplierKbService {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("内容不能为空");
         type = type == null ? "url" : type.trim().toLowerCase();
         if (!DocParser.PARSABLE_TYPES.contains(type)) {
-            throw new IllegalArgumentException("登记材料仅支持文档来源类型（url/pdf/html/md/docx/pptx/xlsx/doc）: " + type
+            throw new IllegalArgumentException("登记材料仅支持文档来源类型（url/feishu_doc/pdf/html/md/docx/pptx/xlsx/doc）: " + type
                     + "——聊天记录/笔记请走「继续补充材料」的文本通道");
         }
-        if ("url".equals(type)) {
+        if ("url".equals(type) || "feishu_doc".equals(type)) {   // 12-02：飞书链接同为"值即 URL"，不做本地文件存在性检查
             DocParser.assertSafeUrl(value.trim());   // 入库即拦 SSRF（本地校验，不发网络请求；解析/抓取时还会逐跳复核）
         } else if (!Files.isRegularFile(Paths.get(value.trim()))) {
             throw new IllegalArgumentException("文档来源文件不存在: " + value);
@@ -418,7 +424,7 @@ public class SupplierKbService {
     public void reparse(Long id) {
         SupplierKbEntry e = require(id);
         if (!DocParser.PARSABLE_TYPES.contains(e.getType())) {
-            throw new IllegalArgumentException("仅 url/pdf/html/md/docx/pptx/xlsx/doc 支持解析");
+            throw new IllegalArgumentException("仅 url/feishu_doc/pdf/html/md/docx/pptx/xlsx/doc 支持解析");
         }
         e.setStatus("PENDING");
         e.setError("");
@@ -515,11 +521,10 @@ public class SupplierKbService {
                 String value = o.has("value") ? o.get("value").getAsString() : "";
                 if (value.isBlank()) continue;
                 String mapped;
-                if ("url".equals(type)) {
-                    mapped = "url";
-                } else {
-                    // 本地路径统一走 DocParser.detectSourceType —— 三入口同一判定（O3；历史 bug：.md 曾被误当 pdf
-                    // 拒收、.html/.htm 曾被误归 pdf，11-23 起判定收口到一处，不允许再各自维护扩展名表）
+                {
+                    // 本地路径与 URL 统一走 DocParser.detectSourceType —— 三入口同一判定（O3；历史 bug：.md 曾被误当 pdf
+                    // 拒收、.html/.htm 曾被误归 pdf，11-23 起判定收口到一处，不允许再各自维护扩展名表；
+                    // 12-02 起飞书链接经同一入口归为 feishu_doc，url 不再特判直通）
                     try {
                         mapped = DocParser.detectSourceType(value);
                     } catch (IllegalArgumentException ex) {
@@ -670,6 +675,15 @@ public class SupplierKbService {
                 if (f.title() != null && !f.title().isBlank() && (e.getTitle() == null || e.getTitle().isBlank()
                         || e.getTitle().startsWith(e.getType() + ":"))) {
                     e.setTitle(f.title());
+                }
+            } else if ("feishu_doc".equals(e.getType())) {   // 12-02：lark-cli 拉飞书文档；未登录卡点文案自带登录命令
+                DocParser.Fetched f = DocParser.fetchFeishuDocToMarkdown(e.getSource());
+                md = f.markdown();
+                meta.addProperty("feishuDoc", true);
+                meta.addProperty("title", f.title() == null ? "" : f.title());
+                if (f.title() != null && !f.title().isBlank() && (e.getTitle() == null || e.getTitle().isBlank()
+                        || e.getTitle().startsWith(e.getType() + ":") || e.getTitle().startsWith("http"))) {
+                    e.setTitle(f.title());   // 飞书文档拿到真标题就替换 URL 占位
                 }
             } else if ("pdf".equals(e.getType())) {
                 md = DocParser.pdfToMarkdown(Paths.get(e.getSource()));
@@ -975,7 +989,7 @@ public class SupplierKbService {
 
     private static String deriveTitle(String type, String value) {
         return switch (type) {
-            case "url" -> value.length() > 80 ? value.substring(0, 80) + "…" : value;
+            case "url", "feishu_doc" -> value.length() > 80 ? value.substring(0, 80) + "…" : value;
             case "pdf", "md", "html", "docx", "pptx", "xlsx", "doc" -> {
                 String name = Paths.get(value).getFileName().toString();
                 yield name.replaceAll("(?i)\\.(pdf|md|markdown|txt|html|htm|docx|pptx|xlsx|doc)$", "");
@@ -990,6 +1004,7 @@ public class SupplierKbService {
     private static String typeIcon(String type) {
         return switch (type) {
             case "url" -> "🔗";
+            case "feishu_doc" -> "📄";   // 12-02 飞书需求文档
             case "pdf" -> "📕";
             case "html" -> "🌐";
             case "md" -> "📃";

@@ -187,7 +187,9 @@ class SupplierKbHtmlTest {
         service = newService();
         SupplierKbEntry chat = givenEntry(9L, "chat", "", "沟通记录");
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.reparse(chat.getId()));
-        assertTrue(ex.getMessage().contains("仅 url/pdf/html/md/docx/pptx/xlsx/doc 支持解析"), ex.getMessage());
+        // 断言意图=chat 不可重解析且文案可读；白名单逐字内容由 DocParserFeishuDocTest 对
+        // PARSABLE_TYPES 钉死（12-02 加 feishu_doc 时旧文案硬编码随消息更新即碎，改判核心短语）
+        assertTrue(ex.getMessage().contains("支持解析"), ex.getMessage());
     }
 
     private SupplierKbEntry givenEntry(Long id, String type, String source, String title) {
