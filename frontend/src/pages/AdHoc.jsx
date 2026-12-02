@@ -20,8 +20,9 @@ const STEP_STYLE = {
   PENDING: { color: '#9ca3af', label: '待开始' },
 }
 const WIKI_LABEL = { EMPTY: '尚未编译', BUILDING: '正在编译', READY: '已就绪', FAILED: '编译失败' }
-const TASK_STATUS_LABEL = { INGEST: '入库解析中', WIKI: '编译 Wiki 中', READY: '对话待命' }
+const TASK_STATUS_LABEL = { DRAFT: '草稿（手动模式）', INGEST: '入库解析中', WIKI: '编译 Wiki 中', READY: '对话待命' }
 const KB_STATUS = {
+  STAGED: { label: '未执行', color: '#6b7280' },
   RAW: { label: '待解析', color: '#6b7280' },
   PENDING: { label: '排队解析', color: '#6b7280' },
   PARSING: { label: '解析中', color: '#3b82f6' },
@@ -59,7 +60,7 @@ export default function AdHoc() {
         <div style={{ flex: 1, minWidth: 240 }}>
           <h1 className="page-title" style={{ margin: 0 }}>临时需求</h1>
           <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
-            建任务传关联文档，自动 入库解析 → 编译 LLM Wiki；对话框全程可用（Wiki 就绪后每轮自动带上 Wiki 入口）。与飞书私聊绑定实例是同一个会话。
+            手动模式：建任务不用先传文档——创建后在里面添加材料（只登记），点「解析 / 抓取所选材料」才抓取，点「编译 LLM Wiki」才编译；对话框全程可用。与飞书私聊绑定实例是同一个会话。
           </div>
         </div>
         {!creating && <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>+ 新建任务</button>}
@@ -77,7 +78,7 @@ export default function AdHoc() {
           {!creating && taskId && <TaskDetail key={taskId} taskId={taskId} onDeleted={() => setRoute({})} showToast={showToast} />}
           {!creating && !taskId && (
             <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-              从左侧选择一个任务，或点「+ 新建任务」：贴上关联文档，流水线自动推进；任何时候都能在对话框说话，Wiki 就绪后每轮自动带上 Wiki 入口。
+              从左侧选择一个任务，或点「+ 新建任务」：只要任务名和绑定实例就能建——材料进任务后再添加，解析与编译 Wiki 都由你点按钮触发；任何时候都能在对话框说话。
             </div>
           )}
         </div>
@@ -139,15 +140,13 @@ function TaskListPane({ selectedId, onSelect, onCreate, showToast }) {
   )
 }
 
-// ===== 新建任务表单（任务名 / 关联文档多行 / 绑定实例） =====
+// ===== 新建任务表单（MS1：创建 = 空任务——只要 任务名 + 绑定实例；文档进任务后再添加） =====
 
 function CreateTask({ onDone, showToast }) {
   const pageFormRef = useRef(null)
   const occupied = useOccupied()
   const [instances, setInstances] = useState([])
-  const [form, setForm] = useState({ name: '', instanceId: '', docSources: '' })
-  // URL 行按同站点 BFS 递归抓取（11-24-adhoc-site-crawl SC1）：一个总开关，作用于本次提交的全部 URL 行
-  const [siteCrawl, setSiteCrawl] = useState(false)
+  const [form, setForm] = useState({ name: '', instanceId: '' })
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -156,17 +155,16 @@ function CreateTask({ onDone, showToast }) {
 
   async function submit() {
     if (!form.instanceId) return showToast('请绑定执行实例', 'error')
-    const sources = form.docSources.split('\n').map(s => s.trim()).filter(Boolean)
-    if (sources.length === 0) return showToast('请至少填写 1 条关联文档', 'error')
     setSaving(true)
     try {
+      // MS1：创建不带 docSources——不启动任何阶段，创建后 status=DRAFT，材料在任务里添加
       const res = await fetch('/api/ad-hoc-tasks', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: form.name.trim() || null, instanceId: Number(form.instanceId), docSources: form.docSources, siteCrawl }),
+        body: JSON.stringify({ name: form.name.trim() || null, instanceId: Number(form.instanceId) }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '创建失败')
-      showToast('任务已创建，流水线开始推进', 'success')
+      showToast('任务已创建（草稿）——在任务里添加材料，解析与编译都由你点击触发', 'success')
       pageFormRef.current?.commit(); onDone(data.id)
     } catch (e) {
       showToast(e.message, 'error')
@@ -178,23 +176,8 @@ function CreateTask({ onDone, showToast }) {
       <h2 style={{ fontSize: 15, fontWeight: 700, margin: '0 0 12px' }}>🛰️ 新建临时需求任务</h2>
       <div className="form-group">
         <label className="form-label">任务名（选填，留空自动生成）</label>
-        <input className="form-input" placeholder="如：某供应商历史接口字段变更" value={form.name}
+        <input className="form-input" data-create-name placeholder="如：某供应商历史接口字段变更" value={form.name}
           onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
-      </div>
-      <div className="form-group">
-        <label className="form-label">关联文档 *（每行一条：http(s) 链接 / .pdf / .html / .md/.txt / .docx/.pptx/.xlsx/.doc 本地路径）</label>
-        <textarea className="form-input" rows={6} style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, resize: 'vertical' }}
-          placeholder={'https://docs.supplier.com/api\nD:\\docs\\supplier-api.pdf'}
-          value={form.docSources} onChange={e => setForm(f => ({ ...f, docSources: e.target.value }))} />
-        {/* 站点递归抓取总开关（SC1）：文案写清作用范围，别让人以为只勾了某一行 */}
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, marginTop: 8, cursor: 'pointer' }}
-          data-tooltip="从入口页发现链接逐页抓取：严格同源 + 入口第一级路径（如 /docs/），最多发现 200 页；发现第 201 页整体报错终止，不把前 200 页冒充完整成功。JS 渲染的 SPA 站点抓不到正文时如实报失败。" tabIndex={0}>
-          <input type="checkbox" data-site-crawl checked={siteCrawl} onChange={e => setSiteCrawl(e.target.checked)} />
-          URL 按同站点递归抓取（BFS，≤200 页）
-        </label>
-        <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 4 }}>
-          勾选后作用于本次提交的<b>全部 URL 行</b>；本地文件 / PDF / 笔记不受影响。站点抓取未全部完成前（含取消、超 200 页上限失败）不会开始编译 Wiki。
-        </div>
       </div>
       <div className="form-group">
         <label className="form-label">绑定实例 *（Wiki 编译与后续对话都在这台实例的主会话上，与飞书私聊同会话）</label>
@@ -212,9 +195,14 @@ function CreateTask({ onDone, showToast }) {
           })}
         </select>
       </div>
+      {/* MS1：创建表单不再有文档来源输入——文档不是创建的前置条件，建完在任务里用「继续补充材料」添加 */}
+      <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
+        创建后任务是<b>草稿</b>：不抓任何页、不解析、不编译 Wiki。材料在任务详情页添加（只登记），
+        再点「解析 / 抓取所选材料」与「编译 LLM Wiki」逐步推进——每一步都由你发起。
+      </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
         <button className="btn" onClick={() => onDone(null)}>取消</button>
-        <button className="btn btn-primary" onClick={submit} disabled={saving}>{saving ? '创建中…' : '🚀 创建并启动'}</button>
+        <button className="btn btn-primary" data-create-submit onClick={submit} disabled={saving}>{saving ? '创建中…' : '🚀 创建任务'}</button>
       </div>
     </div></DraftPage>
   )
@@ -284,6 +272,35 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
     setDetail(prev => (prev ? { ...prev, pendingQuestion: '', notifyError: '' } : prev))   // 卡片立刻收起
   }
 
+  // ===== MS4/MS8.4：「编译 LLM Wiki」显式动作——被拦时点名铺开，跳过必须显式勾选 =====
+  const [buildBlock, setBuildBlock] = useState(null)   // {error, code: NOT_PARSED|HAS_FAILED, blocked:[…]}
+  const [skipConsent, setSkipConsent] = useState(false)
+  const [building, setBuilding] = useState(false)
+
+  async function buildWiki(skipFailed = false) {
+    if (building) return
+    setBuilding(true)
+    try {
+      const res = await fetch(`/api/ad-hoc-tasks/${taskId}/build-wiki`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(skipFailed ? { skipFailed: true } : {}),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (d.code) {
+          setBuildBlock(d); setSkipConsent(false)
+          showToast(d.code === 'HAS_FAILED' ? '编译被拦：有材料抓取/解析失败（点名见下方）' : '编译被拦：还有材料未解析完成（点名见下方）', 'error')
+        } else {
+          showToast(d.error || '编译失败', 'error')
+        }
+        return
+      }
+      setBuildBlock(null)
+      showToast('Wiki 编译已开始——完成后版本号刷新、脏提示自动清除；期间对话照常可用', 'success')
+      applyDetail(d)
+    } finally { setBuilding(false) }
+  }
+
   if (notFound) return <div className="card">任务不存在或已删除</div>
   if (!detail) return <div className="card">加载中…</div>
 
@@ -350,7 +367,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
       {/* 站点抓取可见性（11-24-adhoc-site-crawl SC2/SC3）：进度/取消/产物目录/失败页原因，有站点条目即常驻 */}
       <SiteCrawlPanel detail={detail} showToast={showToast} />
 
-      {/* Wiki 状态卡（版本/来源数/页数） */}
+      {/* Wiki 状态卡（版本/来源数/页数）+ MS4「编译 LLM Wiki」显式按钮 */}
       <div className="card" style={{ marginTop: 14, padding: '14px 20px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 14, fontWeight: 700 }}>🕸️ LLM Wiki</span>
@@ -362,15 +379,66 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
           {wiki.pageCount != null && wiki.status === 'READY' && <span className="hook-badge dim">页面 {wiki.pageCount} 页</span>}
           {wiki.status === 'BUILDING' && wiki.phase && <span style={{ fontSize: 12, color: '#3b82f6' }}>{wiki.phase}</span>}
           {wiki.status === 'FAILED' && wiki.error && <span style={{ fontSize: 12, color: 'var(--error)', wordBreak: 'break-all' }}>{wiki.error}</span>}
+          <div style={{ flex: 1 }} />
+          {/* MS4：编译只能由用户点这里触发——绝不会自动开编 */}
+          <button className="btn btn-primary" data-build-wiki style={{ fontSize: 12.5, padding: '5px 16px' }}
+            disabled={building || detail.running || wiki.status === 'BUILDING'}
+            onClick={() => buildWiki(false)}>
+            {building ? '提交中…' : wiki.status === 'BUILDING' || detail.running ? '编译推进中…' : '🕸 编译 LLM Wiki'}
+          </button>
         </div>
-        {/* S3 诚实提示：追加材料后重编译期间常驻——别让用户以为模型已经读过他刚贴的原文 */}
+
+        {/* MS4/MS8.4 拦截卡：默认路径必须走"拦"——点名是哪几条、原因原文铺开；
+            只有全部未就绪项都是 FAILED 才出现"显式勾选跳过"，跳过即永久记录"本版缺 N 项材料" */}
+        {buildBlock && (
+          <div data-build-blocked style={{ marginTop: 10, padding: '10px 12px', border: '1px solid rgba(220,38,38,.4)', background: 'rgba(220,38,38,.06)', borderRadius: 8 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#dc2626' }}>⛔ 编译被拦住（不会静默跳过——缺页的 Wiki 看起来完全正常，比红着更危险）</div>
+            <div style={{ fontSize: 12.5, marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{buildBlock.error}</div>
+            {Array.isArray(buildBlock.blocked) && buildBlock.blocked.length > 0 && (
+              <div style={{ marginTop: 6 }}>
+                {buildBlock.blocked.map(b => (
+                  <div key={b.id} data-blocked-row style={{ fontSize: 11.5, marginTop: 3, wordBreak: 'break-all' }}>
+                    · <b>{b.title}</b>（{b.label}）{b.error ? <span style={{ color: 'var(--error)' }}>：{b.error}</span> : ''}
+                  </div>
+                ))}
+              </div>
+            )}
+            {buildBlock.code === 'HAS_FAILED' && (
+              <div style={{ marginTop: 8 }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" data-skip-failed checked={skipConsent} onChange={ev => setSkipConsent(ev.target.checked)} style={{ marginTop: 2 }} />
+                  我明确知道：跳过上述失败材料编译，本版 Wiki 将<b>缺 {buildBlock.blocked.length} 项材料</b>，且缺项会永久记录在版本 meta 与本页横幅上
+                </label>
+                <button className="btn btn-danger" data-build-skip style={{ fontSize: 12, padding: '4px 14px', marginTop: 6 }}
+                  disabled={!skipConsent} onClick={() => buildWiki(true)}>
+                  跳过失败项编译（永久记录缺项）
+                </button>
+              </div>
+            )}
+            {buildBlock.code === 'NOT_PARSED' && (
+              <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 6 }}>
+                未解析的材料没有"跳过"选项——请先在上方材料清单勾选后点「解析 / 抓取所选材料」，全部就绪后再编译。
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MS8.4 永久账本：跳过失败项编译出来的版本，横幅常驻记录"本版缺 N 项材料"（跟着版本号走，不会消失） */}
+        {detail.wikiMissing && detail.wikiMissing.count > 0
+          && (detail.wikiMissing.revision == null || detail.wikiMissing.revision === wiki.revision) && (
+          <div data-wiki-missing style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(220,38,38,.35)', background: 'rgba(220,38,38,.05)', borderRadius: 8, fontSize: 12.5, color: '#b91c1c', wordBreak: 'break-all' }}>
+            ⚠️ 本版{detail.wikiMissing.revision != null ? `（#${detail.wikiMissing.revision}）` : ''}缺 {detail.wikiMissing.count} 项材料（编译时经你确认跳过了失败项）：
+            {(detail.wikiMissing.titles || []).join('、')}。此记录永久保留；重试材料成功后重新点「编译 LLM Wiki」即可产出完整版。
+          </div>
+        )}
+
+        {/* MS5 脏提示（只提示不动手）：材料变更（新增/重新解析）后常驻，等用户自己点编译 */}
         {(detail.pendingMaterialCount || 0) > 0 && (
           <div data-wiki-rebuilding style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: '#b45309' }}>
-            <span className="spinner" style={{ width: 9, height: 9, marginRight: 6 }} />
-            Wiki 正在基于新增材料重编译 —— 有 {detail.pendingMaterialCount} 条新增材料尚未进入当前 Wiki 版本
+            ⚠️ 有 {detail.pendingMaterialCount} 项材料变更（新增/重新解析）尚未编译进 Wiki —— 点「编译 LLM Wiki」生效
             {Array.isArray(detail.pendingMaterialTitles) && detail.pendingMaterialTitles.length > 0
               ? `（涉及：${detail.pendingMaterialTitles.slice(0, 5).join('、')}${detail.pendingMaterialTitles.length > 5 ? ' 等' : ''}）` : ''}。
-            对话照常可用；涉及这些材料时 agent 会按注入提示直接读来源原文，不会假装 Wiki 已覆盖。
+            {wiki.status === 'READY' ? `旧版本 #${wiki.revision} 期间继续可用；` : ''}对话照常可用，agent 不会假装 Wiki 已覆盖这些材料。
           </div>
         )}
         {/* KD3（修正版）：删除材料**不自动**重编译——只提示"有移除尚未生效"，等用户自己点编译。
@@ -396,25 +464,29 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
       <AppendSourcesPanel taskId={taskId} disabled={!!detail.running} showToast={showToast}
         onAppended={() => setAppendNonce(n => n + 1)} />
 
-      {/* 知识库条目（KD1 细粒度权限）：无补充表单——添加入口只有上方「继续补充材料」面板（含笔记双框），
-          不出现两套添加入口；删除/重解析放开；阶段下拉不放开（阶段语义属工作台交付管线，本任务 Wiki 编译读全部材料）。
-          流水线推进中暂隐「✕」（避免与解析 worker 抢同一条目），轮询结束自动恢复。 */}
+      {/* 知识库条目（KD1 细粒度权限 + MS3/MS8 手动模式）：无补充表单——添加入口只有上方「继续补充材料」面板
+          （含笔记双框），不出现两套添加入口；adhocTaskId 打开手动模式：行勾选 + 「解析 / 抓取所选材料」工具栏
+          （BFS 整站递归在执行时选）+ 失败原因原文铺行 + 单条「重试」只重跑这一条；阶段下拉不放开。
+          Wiki 编译推进中暂隐「✕」（避免与编译取材抢同一条目），轮询结束自动恢复。 */}
       <KbPanel kbCode={detail.kbCode} showToast={showToast}
+        adhocTaskId={taskId} siteDefault={!!detail.siteCrawl}
         canAdd={false} canDelete={!detail.running} canReparse canStage={false}
-        panelHint="本任务材料：可删除 / 重解析；补充材料请用上方「继续补充材料」面板，删除过的来源重新贴上即可恢复"
-        deleteNotice="当前 Wiki 版本仍含该内容，需重编译才生效。"
+        panelHint="本任务材料：添加只登记（未执行）；勾选后点「解析 / 抓取所选材料」，失败行可单条「重试」，删除/重解析照常；补充材料请用上方「继续补充材料」面板，删除过的来源重新贴上即可恢复"
+        deleteNotice="当前 Wiki 版本仍含该内容，需重新点「编译 LLM Wiki」才生效。"
         onChanged={() => setAppendNonce(n => n + 1)} />
     </div>
   )
 }
 
-// ===== 继续补充材料（11-23-adhoc-append-sources S1/S2） =====
+// ===== 继续补充材料（11-23 S1/S2 → 11-24-adhoc-manual-stages MS2：添加只登记，绝不自动跑） =====
 
 /**
  * 任务详情页底部的追加入口：文档来源（多行，类型由后端 DocParser 唯一权威判定）/ 聊天记录 / 笔记双框。
  * 笔记双框（用户诉求原话）：框一「主要内容」= 自己的理解/结论/待办；框二「原文」= 粘贴的原始文本，
  * 后端逐字保存（不 trim、不改空白）。原文框**不做 trim 直传**——粘贴内容长什么样就存什么样。
- * 追加成功后端自动重排队流水线并重编译 Wiki（S3）；disabled=流水线推进中（后端同一把串行闸兜底）。
+ * <b>手动模式（MS2）</b>：文档来源只登记为「未执行 STAGED」——不抓取、不解析、不编译；
+ * BFS 整站递归的选择在下方材料清单的「解析 / 抓取所选材料」工具栏上（执行时才决定）。
+ * 聊天记录/笔记是"内容即材料"，登记即已解析（DONE）。disabled=Wiki 编译推进中（后端同一把串行闸兜底）。
  */
 function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
   const [docSources, setDocSources] = useState('')
@@ -423,8 +495,6 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
   const [noteTitle, setNoteTitle] = useState('')
   const [noteSummary, setNoteSummary] = useState('')
   const [noteRaw, setNoteRaw] = useState('')
-  // 追加的 URL 行按同站点 BFS 递归抓取（11-24-adhoc-site-crawl SC1）：只作用于本次追加的 URL 行
-  const [siteCrawl, setSiteCrawl] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const hasInput = !!(docSources.trim() || chat.trim() || noteSummary.trim() || noteRaw.trim())
@@ -435,10 +505,7 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
     setSaving(true)
     try {
       const body = {}
-      if (docSources.trim()) {
-        body.docSources = docSources
-        if (siteCrawl) body.siteCrawl = true   // 开关只对 URL 行生效（后端按行类型分派）
-      }
+      if (docSources.trim()) body.docSources = docSources
       if (chat.trim()) {
         body.chat = chat
         if (chatTitle.trim()) body.chatTitle = chatTitle.trim()
@@ -458,13 +525,13 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
       const restored = (d.restored || []).length
       // KD4：删过又贴回来的来源——明确告知"已恢复该来源"（墓碑已清除），绝不静默
       if (restored > 0) {
-        showToast(`已恢复该来源（${d.restored.slice(0, 3).join('、')}${restored > 3 ? ' 等' : ''}）——此前删除过的材料已重新入库`, 'success')
-      } else if (added > 0 && d.wikiRebuildQueued) {
-        showToast(`已追加 ${added} 项材料${dup ? `（另去重跳过 ${dup} 项）` : ''}——Wiki 正在基于新增材料重编译，对话照常可用`, 'success')
+        showToast(`已恢复该来源（${d.restored.slice(0, 3).join('、')}${restored > 3 ? ' 等' : ''}）——此前删除过的材料已重新登记`, 'success')
+      } else if (added > 0) {
+        showToast(`已登记 ${added} 项材料${dup ? `（另去重跳过 ${dup} 项）` : ''}——未抓取、未解析：请在材料清单勾选后点「解析 / 抓取所选材料」，全部就绪后再点「编译 LLM Wiki」`, 'success')
       } else {
-        showToast(`材料都已在知识库中（去重跳过 ${dup} 项），未触发重编译`, 'success')
+        showToast(`材料都已在知识库中（去重跳过 ${dup} 项）`, 'success')
       }
-      setDocSources(''); setChat(''); setChatTitle(''); setNoteTitle(''); setNoteSummary(''); setNoteRaw(''); setSiteCrawl(false)
+      setDocSources(''); setChat(''); setChatTitle(''); setNoteTitle(''); setNoteSummary(''); setNoteRaw('')
       onAppended?.()
     } catch (e) {
       showToast(e.message, 'error')
@@ -476,11 +543,11 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 14, fontWeight: 700 }}>📎 继续补充材料</span>
         <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
-          建完任务后随时追加：文档来源 / 聊天记录 / 笔记（主要内容 + 原文两个框）。追加成功后 Wiki 自动重编译，期间对话照常可用。
+          随时添加：文档来源 / 聊天记录 / 笔记（主要内容 + 原文两个框）。<b>添加只登记，不抓取、不解析、不编译</b>——解析与编译都在下方材料清单由你点击触发。
         </span>
         {disabled && (
           <span className="hook-badge" style={{ color: '#b45309', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }}>
-            流水线推进中，暂不能追加（等当前段结束）
+            Wiki 编译推进中，暂不能追加（等编译结束）
           </span>
         )}
       </div>
@@ -493,14 +560,9 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
             style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, resize: 'vertical' }}
             placeholder={'https://docs.supplier.com/api-v2\nD:\\docs\\补充说明.docx'}
             value={docSources} disabled={disabled} onChange={e => setDocSources(e.target.value)} />
-          {/* 站点递归抓取总开关（SC1）：与新建表单同一语义，只作用于本次追加的 URL 行 */}
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginTop: 6, cursor: disabled ? 'default' : 'pointer', color: disabled ? 'var(--text-dim)' : undefined }}
-            data-tooltip="从入口页发现链接逐页抓取：严格同源 + 入口第一级路径（如 /docs/），最多发现 200 页；发现第 201 页整体报错终止，不把前 200 页冒充完整成功。JS 渲染的 SPA 站点抓不到正文时如实报失败。" tabIndex={0}>
-            <input type="checkbox" data-append-site-crawl checked={siteCrawl} disabled={disabled} onChange={e => setSiteCrawl(e.target.checked)} />
-            URL 按同站点递归抓取（BFS，≤200 页）
-          </label>
-          <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 3 }}>
-            勾选后作用于本次追加的<b>全部 URL 行</b>；本地文件 / PDF / 聊天记录 / 笔记不受影响。站点抓取未全部完成前不会重编译 Wiki。
+          {/* MS3：BFS 整站递归的选择不在添加时——加一个 URL ≠ 要爬全站；到材料清单点「解析」时再选 */}
+          <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 6 }}>
+            添加后条目为「未执行」；要单页还是<b>整站递归（BFS，≤200 页）</b>，在材料清单点「解析 / 抓取所选材料」时再选。
           </div>
         </div>
 
@@ -543,10 +605,10 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12 }}>
         <button className="btn btn-primary" data-append-submit style={{ fontSize: 12.5, padding: '6px 18px' }}
           disabled={disabled || saving || !hasInput} onClick={submit}>
-          {saving ? '追加中…' : '＋ 追加材料并重编译 Wiki'}
+          {saving ? '登记中…' : '＋ 添加材料（只登记，不抓取）'}
         </button>
         <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
-          重复追加同一条来源/同一段笔记不会产生重复条目；重编译期间对话框照常可用。
+          重复追加同一条来源/同一段笔记不会产生重复条目；添加后到材料清单点「解析 / 抓取所选材料」，全部就绪后点「编译 LLM Wiki」。
         </span>
       </div>
     </div>

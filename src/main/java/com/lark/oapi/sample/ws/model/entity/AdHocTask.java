@@ -43,9 +43,15 @@ public class AdHocTask {
     @Column(name = "instance_id")
     private Long instanceId;
 
-    /** 流水线状态：INGEST（入库解析）| WIKI（编译中）| READY（对话待命）；配合 error 表达段失败 */
+    /**
+     * 任务状态（11-24-adhoc-manual-stages 手动模式）：
+     * DRAFT（草稿：创建后的静止态，材料登记/解析、Wiki 编译全部由用户显式发起）
+     * | WIKI（用户点了「编译 LLM Wiki」，编译推进中；配合 error 表达编译失败）
+     * | READY（对话待命：至少成功编译过一版 Wiki）。
+     * INGEST 为历史遗留段（旧自动流水线创建的任务），新流程不再进入；存量行不被改写。
+     */
     @Column(nullable = false, length = 20)
-    private String status = "INGEST";
+    private String status = "DRAFT";
 
     /** 最近一次观察到的 Wiki 版本状态（EMPTY/BUILDING/READY/FAILED），列表页轻量展示用 */
     @Column(name = "wiki_status", length = 20)
@@ -80,14 +86,24 @@ public class AdHocTask {
     private String notifyError = "";
 
     /**
-     * 创建时是否勾选「URL 按同站点递归抓取」（11-24-adhoc-site-crawl SC1）：true = INGEST 段把文档来源里的
-     * URL 行按 url+site 入库（{@code SupplierKbService.add(..., site=true)} → meta.site=true → 解析走
-     * 同站点 BFS 抓取 ≤200 页）。<b>只作用于 URL 行</b>，本地文件/PDF/笔记不受影响。
-     * 落在任务行而不是只留在请求里：「重试本段」/重启续跑重走 INGEST 时，尚未入库的 URL 行仍按本标记
-     * 建站点条目，不静默降级成单页抓取。
+     * 创建/执行时选择的「URL 按同站点递归抓取」标记（11-24-adhoc-site-crawl SC1 →
+     * 11-24-adhoc-manual-stages 语义变更）：手动模式下 BFS 整站递归的决定<b>挪到点「解析 / 抓取所选材料」时</b>，
+     * 本列<b>保留为解析动作的默认勾选值</b>（明确决定，非幽灵开关）——理由：①零迁移风险，存量行
+     * （含现网 id=2/4）语义不被改写；②用户建任务时勾过"整站"，之后每次解析还要再勾一次是重复劳动，
+     * 作为默认值 + 执行时可改，两个语义都诚实。新建任务缺省 false=单页。
      */
     @Column(name = "site_crawl")
     private Boolean siteCrawl;
+
+    /**
+     * 「本版缺 N 项材料」永久记录（11-24-adhoc-manual-stages MS8.4）：用户显式勾选"跳过失败项编译"时写入
+     * JSON {@code {"revision":<版本行id>,"count":N,"titles":[…]}}——Wiki 版本 meta 级的诚实账本，
+     * 页面横幅与对话注入头据此 permanent 展示"该版本缺 N 项材料"。下一次<b>完整</b>编译（无跳过）清空。
+     * 空串 = 当前没有跳过账。
+     */
+    @Lob
+    @Column(length = 2147483647, name = "wiki_missing")
+    private String wikiMissing = "";
 
     /**
      * 最近一个"因编译产物含【卡点】而被拒绝"的 Wiki 版本行 id（决策 5 的续跑锚点）。
@@ -150,6 +166,10 @@ public class AdHocTask {
 
     public Long getBlockedRevision() { return blockedRevision; }
     public void setBlockedRevision(Long blockedRevision) { this.blockedRevision = blockedRevision; }
+
+    /** 空值归一：存量行 NULL 按空串（ddl-auto=update 加列语义） */
+    public String getWikiMissing() { return wikiMissing == null ? "" : wikiMissing; }
+    public void setWikiMissing(String wikiMissing) { this.wikiMissing = wikiMissing; }
 
     /** 空值归一：存量行 NULL 按 false（ddl-auto=update 加列语义）——老任务保持单页抓取（AC2） */
     public boolean isSiteCrawl() { return siteCrawl != null && siteCrawl; }

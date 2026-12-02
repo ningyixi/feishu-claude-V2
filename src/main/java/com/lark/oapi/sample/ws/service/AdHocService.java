@@ -62,6 +62,12 @@ public class AdHocService {
     public static final String STAGE_INGEST = "INGEST";
     public static final String STAGE_WIKI = "WIKI";
     public static final String STATUS_READY = "READY";
+    /**
+     * 草稿态（11-24-adhoc-manual-stages MS1）：创建后的静止态——不启动任何阶段、不抓任何页、不编任何 Wiki。
+     * 材料解析由「解析 / 抓取所选材料」显式触发（{@link #parseMaterials}），
+     * Wiki 编译由「编译 LLM Wiki」显式触发（{@link #buildWiki}，推进期间 status=WIKI，成功后 READY）。
+     */
+    public static final String STATUS_DRAFT = "DRAFT";
     static final List<String> STAGES = List.of(STAGE_INGEST, STAGE_WIKI);
 
     /** 文档来源清单上限：单任务定位（非批量工具），超限直接拒绝 */
@@ -132,15 +138,26 @@ public class AdHocService {
 
     // ===== 启动恢复 =====
 
-    /** 重启清扫：编排线程已随上个进程消失——未 READY 且无错误标记的任务置"中断，请重试本段" */
+    /**
+     * 重启清扫（11-24-adhoc-manual-stages MS6：<b>只收尾不推进</b>）：
+     * <ul>
+     *   <li>停在旧流水线段（INGEST/WIKI）且无错误标记的任务 → 标注"上次执行因服务重启中断，需手动继续"，
+     *       <b>保持停在原阶段</b>——绝不自动续跑（不许半夜自己爬起来跑模型）；</li>
+     *   <li>DRAFT / READY 是静止态，不属于中断，不碰；</li>
+     *   <li>中断的解析/抓取条目由 {@link SupplierKbService#resumeStalled} 对 adhoc-* 命名空间同样只收尾
+     *       （落 FAILED"需手动重试"），不留僵尸 RUNNING；</li>
+     *   <li>PENDING 的对话行永远等不到回写（轮次线程已随进程消失）→ 落终态，前端停止转圈。</li>
+     * </ul>
+     */
     @PostConstruct
     public void recoverInterrupted() {
         try {
             for (AdHocTask t : taskRepo.findAll()) {
-                if (STATUS_READY.equals(t.getStatus()) || !t.getError().isBlank()) continue;
-                t.setError("服务重启中断了流水线，请重试本段");
+                if (STATUS_READY.equals(t.getStatus()) || STATUS_DRAFT.equals(t.getStatus())
+                        || !t.getError().isBlank()) continue;
+                t.setError("上次执行因服务重启中断，已停在原阶段（" + t.getStatus() + "）——请手动继续：解析材料 / 编译 LLM Wiki");
                 taskRepo.save(t);
-                log.warn("[AdHoc] 任务 {} 因重启中断，段={}，等待用户重试", t.getId(), t.getStatus());
+                log.warn("[AdHoc] 任务 {} 因重启中断，段={}，只收尾不推进，等待用户手动继续", t.getId(), t.getStatus());
             }
         } catch (Exception e) {
             log.warn("[AdHoc] 重启恢复扫描失败（不影响启动）: {}", e.getMessage());
@@ -161,22 +178,24 @@ public class AdHocService {
     // ===== 创建 =====
 
     /**
-     * 创建临时需求任务并立即启动两段流水线（单页 URL 语义，与 11-24 之前完全一致，AC2 回归锚点）。
+     * 创建临时需求任务（11-24-adhoc-manual-stages MS1：<b>创建 = 空任务</b>）。
+     * <p>
+     * 只要 任务名（可空自动命名）+ 绑定实例；<b>文档来源可以不填</b>——创建后任务停在 {@value #STATUS_DRAFT}，
+     * 不启动任何阶段、不发任何网络请求、不解析、不编译 Wiki（用户 2026-11-24 原话：
+     * 「新建一个临时需求的时候，不要一开始就要我传入文档，可以新建之后，再在里面新加文档」）。
      *
      * @param name       任务名（留空自动生成"临时需求-&lt;时间戳&gt;"兜底）
      * @param instanceId 绑定实例（Wiki 编译与后续对话都在这台实例的主会话上）
-     * @param docSources 关联文档多行原文（每行一条：http(s) 链接 / .pdf/.html/.htm/.md/.markdown/.txt 本地路径）
+     * @param docSources 兼容保留（可空）：老调用方给了多行来源 → <b>只登记为 STAGED 条目</b>
+     *                   （{@link SupplierKbService#stage}，不自动跑），绝不静默丢数据、也绝不自动启动
      */
     public AdHocTask create(String name, Long instanceId, String docSources) {
         return create(name, instanceId, docSources, false);
     }
 
     /**
-     * 创建临时需求任务并立即启动两段流水线。
-     *
-     * @param siteCrawl true = 本次提交的<b>全部 URL 行</b>按同站点递归抓取入库（BFS，≤200 页，
-     *                  {@code SupplierKbService.add(..., site=true)}）；本地文件/PDF/笔记行不受影响。
-     *                  标记持久化在任务行——「重试本段」重走 INGEST 时未入库的 URL 行仍按站点条目建。
+     * @param siteCrawl 「URL 按同站点递归抓取」的<b>任务级默认值</b>（手动模式下 BFS 的实际选择发生在
+     *                  点「解析 / 抓取所选材料」时，执行时可覆盖）；持久化在任务行，详情页解析开关默认勾选它。
      */
     public AdHocTask create(String name, Long instanceId, String docSources, boolean siteCrawl) {
         if (instanceId == null) throw new IllegalArgumentException("请绑定执行实例");
@@ -185,11 +204,12 @@ public class AdHocService {
         if (!inst.isEnabled()) throw new IllegalArgumentException("执行实例已停用，请选择可用实例");
 
         List<String> lines = sourceLines(docSources);
-        if (lines.isEmpty()) throw new IllegalArgumentException("请至少填写 1 条关联文档来源");
         if (lines.size() > MAX_SOURCE_LINES) {
             throw new IllegalArgumentException("关联文档过多（单次 ≤" + MAX_SOURCE_LINES + " 条），请精简后重试");
         }
-        // 来源行预检：类型可识别 + 本地文件存在（URL 安全校验留给入库管线的 assertSafeUrl）
+        // 来源行预检（只留零成本的本地检查）：类型可识别 + 本地文件存在 + 长度上限。
+        // Office 损坏/加密、大小超限等**解析类失败不再在创建时预检**——手动模式下它们属于"执行时失败"，
+        // 必须落在条目行上如实展示并可单条重试（MS8），而不是把整个创建/登记动作炸掉。
         for (String value : lines) {
             if (value.length() > MAX_SOURCE_LINE_CHARS) {
                 throw new IllegalArgumentException("单条文档来源过长（≤" + MAX_SOURCE_LINE_CHARS + " 字符）");
@@ -197,10 +217,6 @@ public class AdHocService {
             String type = detectType(value);
             if (!"url".equals(type) && !Files.isRegularFile(Paths.get(value))) {
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);
-            }
-            // Office 文件建档时即按 magic bytes 预检：加密/老式 .ppt/.xls/损坏/名不符实立刻给可读错误，不建任务
-            if (List.of("docx", "pptx", "xlsx", "doc").contains(type)) {
-                SupplierOfficeParser.resolveOfficeFile(Paths.get(value), type);
             }
         }
 
@@ -211,15 +227,18 @@ public class AdHocService {
         t.setDocSources(String.join("\n", lines));
         t.setInstanceId(instanceId);
         t.setSiteCrawl(siteCrawl);
-        t.setStatus(STAGE_INGEST);
+        t.setStatus(STATUS_DRAFT);   // 手动模式：创建后停在这里，等待用户显式动作
         t.setWikiStatus("EMPTY");
         t.setError("");
         taskRepo.save(t);
         t.setKbCode("adhoc-" + t.getId());   // 专属命名空间：不与其他任务共库，删除可整库清理
         taskRepo.save(t);
-        log.info("[AdHoc] 临时需求任务已创建: id={}, kb={}, 来源{}条, 实例={}, 站点递归={}",
+        // 兼容通道：老调用方带了 docSources → 逐条登记为 STAGED（只登记，零抓取/零解析/零编译）
+        for (String value : lines) {
+            kbService.stage(t.getKbCode(), detectType(value), value, null);
+        }
+        log.info("[AdHoc] 临时需求任务已创建（手动模式，未启动任何阶段）: id={}, kb={}, 登记材料{}条, 实例={}, 站点递归默认={}",
                 t.getId(), t.getKbCode(), lines.size(), instanceId, siteCrawl);
-        startPipeline(t.getId(), STAGE_INGEST);
         return t;
     }
 
@@ -311,37 +330,28 @@ public class AdHocService {
         }
     }
 
-    // ===== 追加材料（11-23-adhoc-append-sources S1/S2/S3） =====
+    // ===== 追加材料（11-23-adhoc-append-sources S1/S2 → 11-24-adhoc-manual-stages MS2 改为"只登记"） =====
 
     /**
-     * 向已建任务追加材料：文档来源（多行，类型判定复用 {@link #detectType} = DocParser 唯一权威）/
-     * 聊天记录 / 笔记双框（主要内容+原文，经 {@link SupplierKbService#appendText}）。任意组合，至少一项。
+     * 向已建任务追加材料（手动模式 MS2：<b>材料是数据，不是动作</b>）：
+     * 文档来源（多行）只<b>登记</b>为 STAGED 条目——零网络抓取、零解析、零编译；
+     * 聊天记录 / 笔记双框是"内容即材料"（无抓取/解析可言），经 {@link SupplierKbService#appendText} 立即 DONE。
      * <p>
-     * 幂等（AC6）：文档来源按 type+source 去重（沿用既有语义）；chat/note 按内容指纹去重——
-     * 重复项跳过、不产生重复条目；<b>全部重复时不排队重编译</b>（连点两次不会出两条并发编译）。
+     * 幂等（AC6 沿用）：文档来源按 type+source 去重；chat/note 按内容指纹去重——重复项跳过、不产生重复条目。
+     * <b>追加后绝不自动重编译</b>（用户诉求第 3 条）：只把"材料变更尚未编译进 Wiki"的脏计数透给页面横幅
+     * （{@link #pendingMaterials} / {@link #pendingRemovalCount}），等用户自己点「解析」→「编译 LLM Wiki」。
      * <p>
-     * 有新条目 → 自动重新排队流水线（INGEST 等新来源解析 DONE → WIKI 段<b>强制重编译</b>一版），
-     * 串行闸就是既有 {@code orchestrating}：推进中追加会被拒绝（可读错误），不会双跑。
-     * 重编译期间对话照常可用（{@link #ask} 无阶段门禁），注入头带"新增材料尚未进入当前 Wiki 版本"提示。
+     * BFS 整站递归的选择<b>不在这里</b>（MS3）：加一个 URL ≠ 要爬全站——site 模式在点
+     * 「解析 / 抓取所选材料」时决定（{@link #parseMaterials}），本方法不再有 siteCrawl 参数。
      *
-     * @return {added:[…], duplicated:[…], wikiRebuildQueued:bool}
+     * @return {added:[…], duplicated:[…], restored:[…], wikiRebuildQueued:false}
+     *         （wikiRebuildQueued 字段保留兼容老前端，恒为 false——手动模式下追加永不排队重编译）
      */
     public JsonObject appendSources(Long taskId, String docSources, String chat, String chatTitle,
                                     String noteTitle, String noteSummary, String noteRaw) {
-        return appendSources(taskId, docSources, chat, chatTitle, noteTitle, noteSummary, noteRaw, false);
-    }
-
-    /**
-     * @param siteCrawl true = 本次追加的<b>全部 URL 行</b>按同站点递归抓取入库（11-24-adhoc-site-crawl SC1，
-     *                  语义与 {@link #create(String, Long, String, boolean)} 的同名开关一致）；
-     *                  聊天记录/笔记/本地文件行不受影响。去重仍按 type+source（AC6）：同一 URL 已在库
-     *                  （无论当初是否站点条目）→ 命中去重跳过，不因站点目录重复入库。
-     */
-    public JsonObject appendSources(Long taskId, String docSources, String chat, String chatTitle,
-                                    String noteTitle, String noteSummary, String noteRaw, boolean siteCrawl) {
         AdHocTask t = require(taskId);
         if (orchestrating.contains(taskId)) {
-            throw new IllegalArgumentException("流水线正在推进中，请等待当前段结束后再追加材料");
+            throw new IllegalArgumentException("Wiki 正在编译中，请等待编译结束后再追加材料");
         }
         boolean docsGiven = docSources != null && !docSources.isBlank();
         boolean chatGiven = chat != null && !chat.isBlank();
@@ -353,7 +363,8 @@ public class AdHocService {
                     : "没有可追加的内容：请填写文档来源、聊天记录或笔记（主要内容/原文）至少一项");
         }
 
-        // 文档来源预检：与 create() 同一套（类型可识别 + 本地文件存在 + Office magic bytes），先验后入库
+        // 文档来源预检：只留零成本本地检查（类型可识别 + 本地文件存在 + 长度上限）。
+        // Office 损坏/大小超限等解析类失败延迟到「解析」时落在条目行上（MS8），不在登记时炸掉整个追加。
         List<String> lines = docsGiven ? sourceLines(docSources) : List.of();
         if (lines.size() > MAX_SOURCE_LINES) {
             throw new IllegalArgumentException("单次追加来源过多（≤" + MAX_SOURCE_LINES + " 条），请精简后重试");
@@ -365,9 +376,6 @@ public class AdHocService {
             String type = detectType(value);
             if (!"url".equals(type) && !Files.isRegularFile(Paths.get(value))) {
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);
-            }
-            if (List.of("docx", "pptx", "xlsx", "doc").contains(type)) {
-                SupplierOfficeParser.resolveOfficeFile(Paths.get(value), type);
             }
         }
 
@@ -381,11 +389,9 @@ public class AdHocService {
                 duplicated.add(value);
                 continue;
             }
-            // KD4：删过又贴回来——先记墓碑命中（add 会顺带清墓碑），成功后计入 restored 供页面提示"已恢复该来源"
+            // KD4：删过又贴回来——先记墓碑命中（stage 会顺带清墓碑），成功后计入 restored 供页面提示"已恢复该来源"
             boolean wasRemoved = kbService.removedBefore(kbCode, type, value.trim());
-            // 站点开关只作用于 URL 行；未勾选时走 4 参老调用（单页语义一字不变，AC2）
-            if (siteCrawl && "url".equals(type)) kbService.add(kbCode, type, value, null, true);
-            else kbService.add(kbCode, type, value, null);
+            kbService.stage(kbCode, type, value, null);   // 只登记 STAGED：不抓取、不解析、不编译（MS2）
             added.add(value);
             if (wasRemoved) restored.add(value);
         }
@@ -400,25 +406,220 @@ public class AdHocService {
             if (r.created() && r.restored()) restored.add("笔记：" + title(r.entry()));
         }
 
-        // 追加的文档来源并入任务行（留痕；「重试本段」重跑 INGEST 时同一套去重语义仍然幂等）
+        // 追加的文档来源并入任务行（纯留痕；手动模式下不再有任何"重跑 INGEST"的自动路径）
         if (!lines.isEmpty()) {
             t.setDocSources(String.join("\n", sourceLines(t.getDocSources() + "\n" + String.join("\n", lines))));
             taskRepo.save(t);
         }
 
-        boolean rebuild = added.size() > 0;
-        if (rebuild) {
-            startPipeline(taskId, STAGE_INGEST, true);
-            log.info("[AdHoc] 任务 {} 追加材料 {} 项（去重跳过 {} 项），已排队 Wiki 重编译", taskId, added.size(), duplicated.size());
+        if (added.size() > 0) {
+            log.info("[AdHoc] 任务 {} 追加材料 {} 项已登记（去重跳过 {} 项）——未触发任何解析/编译，等待用户显式动作",
+                    taskId, added.size(), duplicated.size());
         } else {
-            log.info("[AdHoc] 任务 {} 追加材料全部命中去重（{} 项），不触发重编译", taskId, duplicated.size());
+            log.info("[AdHoc] 任务 {} 追加材料全部命中去重（{} 项）", taskId, duplicated.size());
         }
         JsonObject out = new JsonObject();
         out.add("added", added);
         out.add("duplicated", duplicated);
         out.add("restored", restored);
-        out.addProperty("wikiRebuildQueued", rebuild);
+        out.addProperty("wikiRebuildQueued", false);   // 手动模式：永不自动排队重编译（MS5 只提示不动手）
         return out;
+    }
+
+    // ===== 手动动作①：解析 / 抓取所选材料（11-24-adhoc-manual-stages MS3） =====
+
+    /**
+     * 显式解析/抓取（用户点「解析 / 抓取所选材料」才会进到这里）：
+     * <ul>
+     *   <li>{@code entryIds} 给出 → 只动这些条目（多选/单条重试同一入口；重试语义=其他条目与 Wiki build
+     *       的调用次数必须为 0）；缺省/为空 → 全部「未执行 STAGED + 失败 FAILED」条目（全选按钮的默认面）。</li>
+     *   <li>{@code site} 非 null → 执行时决定 URL 材料的抓取模式（MS3：BFS 整站递归的选择从"添加时"挪到这里）：
+     *       true=同站点递归（≤200 页，{@link SiteCrawler} 语义一行未改）；false=单页。
+     *       null（单条「重试」按钮）→ 保持条目上已存的模式，不静默改语义。</li>
+     *   <li>进行中（PENDING/PARSING）条目跳过；chat/note 无需解析跳过——都在返回体里如实列出，不静默。</li>
+     *   <li>此前被"跳过失败项编译"归档（contextStage=archive）的条目一旦重试，先恢复通用阶段——
+     *       重试成功的材料必须回到下一版 Wiki 的取材范围（MS8.4 的账不能变成永久黑洞）。</li>
+     * </ul>
+     * 解析本体复用 {@link SupplierKbService#reparse}（异步；进度/失败原因落条目行）——本方法零等待、
+     * 零 Wiki 编译调用、不改任务 status。
+     *
+     * @return {started:[entryId…], skipped:[{id,title,reason}…]}
+     */
+    public JsonObject parseMaterials(Long taskId, List<Long> entryIds, Boolean site) {
+        AdHocTask t = require(taskId);
+        if (orchestrating.contains(taskId)) {
+            throw new IllegalArgumentException("Wiki 正在编译中，请等待编译结束后再解析材料");
+        }
+        List<SupplierKbEntry> entries = kbService.list(t.getKbCode());
+        boolean explicit = entryIds != null && !entryIds.isEmpty();
+        List<SupplierKbEntry> selected = new ArrayList<>();
+        if (explicit) {
+            for (Long id : entryIds) {
+                SupplierKbEntry hit = null;
+                for (SupplierKbEntry e : entries) if (e.getId() != null && e.getId().equals(id)) { hit = e; break; }
+                if (hit == null) throw new IllegalArgumentException("材料不属于本任务或已删除: " + id);
+                selected.add(hit);
+            }
+        } else {
+            for (SupplierKbEntry e : entries) {
+                String st = e.getStatus() == null ? "" : e.getStatus();
+                if ("STAGED".equals(st) || "FAILED".equals(st)) selected.add(e);
+            }
+        }
+        if (selected.isEmpty()) {
+            throw new IllegalArgumentException("没有可解析的材料：请先添加材料，或勾选「未执行 / 失败」的条目");
+        }
+        JsonArray started = new JsonArray();
+        JsonArray skipped = new JsonArray();
+        for (SupplierKbEntry e : selected) {
+            String st = e.getStatus() == null ? "" : e.getStatus();
+            if ("PENDING".equals(st) || "PARSING".equals(st)) {
+                skipped.add(skipRow(e, "解析/抓取进行中，无需重复触发"));
+                continue;
+            }
+            if (!DocParser.PARSABLE_TYPES.contains(e.getType())) {
+                skipped.add(skipRow(e, "聊天记录/笔记内容即材料，无需解析"));
+                continue;
+            }
+            if (site != null && "url".equals(e.getType())) kbService.setSiteMode(e.getId(), site);
+            // 跳过账恢复：被归档的失败材料重试 → 回到通用取材阶段（下一次完整编译就会带上它）
+            if ("archive".equals(e.getContextStage())) kbService.setContextStage(e.getId(), "all");
+            kbService.reparse(e.getId());
+            started.add(e.getId());
+        }
+        if (started.size() == 0 && skipped.size() > 0) {
+            throw new IllegalArgumentException("所选材料都不需要解析：" + skipped.get(0).getAsJsonObject().get("reason").getAsString());
+        }
+        log.info("[AdHoc] 任务 {} 手动解析已触发: {} 条（跳过 {} 条，站点递归={}）——本动作不含任何 Wiki 编译",
+                taskId, started.size(), skipped.size(), site);
+        JsonObject out = new JsonObject();
+        out.add("started", started);
+        out.add("skipped", skipped);
+        return out;
+    }
+
+    private static JsonObject skipRow(SupplierKbEntry e, String reason) {
+        JsonObject o = new JsonObject();
+        o.addProperty("id", e.getId());
+        o.addProperty("title", e.getTitle() == null ? "" : e.getTitle());
+        o.addProperty("reason", reason);
+        return o;
+    }
+
+    // ===== 手动动作②：编译 LLM Wiki（11-24-adhoc-manual-stages MS4/MS8.4） =====
+
+    /**
+     * 编译被拦（MS4/MS8.4）：携带结构化点名清单——controller 原样透出，前端据此把"是哪几条没就绪"
+     * 铺在拦截卡上；{@link #kind} 决定是否允许"显式勾选跳过"（只有全部未就绪项都是 FAILED 才给跳过，
+     * 未执行/进行中的材料**没有**跳过选项——那等于偷偷编一个缺页 Wiki）。
+     */
+    public static class BuildBlockedException extends IllegalArgumentException {
+        public final String kind;           // NOT_PARSED（未执行/进行中，不可跳过）| HAS_FAILED（失败项，可显式跳过）
+        public final JsonArray blocked;     // [{id,title,status,error}…] 点名清单
+
+        BuildBlockedException(String message, String kind, JsonArray blocked) {
+            super(message);
+            this.kind = kind;
+            this.blocked = blocked;
+        }
+    }
+
+    /**
+     * 显式编译（用户点「编译 LLM Wiki」才会进到这里）——门槛复用"全部 DONE 才取材"的既有执行底座
+     * （{@link SupplierWikiSources#snapshot}），并在入口先按条目状态<b>点名拦截</b>：
+     * <ul>
+     *   <li>存在 STAGED（未执行）/ PENDING / PARSING（进行中）材料 → 拒绝并逐条点名（MS4：不许偷偷
+     *       只用已解析的那部分——那会得到一个看着正常但缺页的 Wiki），<b>无跳过选项</b>；</li>
+     *   <li>存在 FAILED 材料 → 默认拒绝并点名+铺原始失败原因（MS8.4 默认路径必须走"拦"）；
+     *       仅当用户<b>显式勾选</b> {@code skipFailed=true} 才跳过：失败条目临时移出取材范围
+     *       （contextStage=archive，重试时恢复），且"本版缺 N 项材料"<b>永久记录</b>在任务行
+     *       {@code wiki_missing}（版本 meta 级账本）——页面横幅与对话注入头都会如实带出；</li>
+     *   <li>全部 DONE → 复用既有 WIKI 段机制强制重建一版（{@link #runWikiStage}：卡点判定/失败重建
+     *       语义逐字保留），编译推进期间 status=WIKI，成功后 READY。</li>
+     * </ul>
+     */
+    public void buildWiki(Long taskId, boolean skipFailed) {
+        AdHocTask t = require(taskId);
+        if (orchestrating.contains(taskId)) {
+            throw new IllegalArgumentException("Wiki 正在编译中，请等待当前编译结束");
+        }
+        List<SupplierKbEntry> entries = kbService.list(t.getKbCode());
+        if (entries.isEmpty()) {
+            throw new IllegalArgumentException("请先添加并解析材料，再编译 Wiki");
+        }
+        List<SupplierKbEntry> notParsed = new ArrayList<>();   // STAGED：还没执行过
+        List<SupplierKbEntry> busy = new ArrayList<>();        // PENDING/PARSING：执行中
+        List<SupplierKbEntry> failed = new ArrayList<>();      // FAILED：抓取/解析失败
+        for (SupplierKbEntry e : entries) {
+            switch (e.getStatus() == null ? "" : e.getStatus()) {
+                case "DONE" -> { }
+                case "STAGED", "RAW" -> notParsed.add(e);
+                case "FAILED" -> failed.add(e);
+                default -> busy.add(e);
+            }
+        }
+        if (!notParsed.isEmpty() || !busy.isEmpty()) {
+            JsonArray blocked = new JsonArray();
+            StringBuilder names = new StringBuilder();
+            for (SupplierKbEntry e : notParsed) { blocked.add(blockRow(e, "未执行")); names.append('「').append(title(e)).append("」（未执行，请先解析）"); }
+            for (SupplierKbEntry e : busy) { blocked.add(blockRow(e, "进行中")); names.append('「').append(title(e)).append("」（解析进行中，请等待完成）"); }
+            throw new BuildBlockedException("不能编译 Wiki：还有 " + (notParsed.size() + busy.size())
+                    + " 项材料未解析完成——" + names + "。请先点「解析 / 抓取所选材料」并等待全部就绪；"
+                    + "未解析的材料不允许被静默跳过（缺页 Wiki 看着正常，比红着更危险）。",
+                    "NOT_PARSED", blocked);
+        }
+        if (!failed.isEmpty()) {
+            JsonArray blocked = new JsonArray();
+            StringBuilder names = new StringBuilder();
+            for (SupplierKbEntry e : failed) {
+                blocked.add(blockRow(e, failKindLabel(e)));
+                names.append('「').append(title(e)).append("」（").append(failKindLabel(e))
+                        .append("：").append(e.getError() == null || e.getError().isBlank() ? "无原因文本" : e.getError()).append("）");
+            }
+            if (!skipFailed) {
+                throw new BuildBlockedException("不能编译 Wiki：有 " + failed.size() + " 项材料失败——" + names
+                        + "。默认拦住不给跳过：请先逐条「重试」；确要跳过必须显式勾选「跳过失败项编译」，"
+                        + "Wiki 版本将永久记录本版缺 " + failed.size() + " 项材料。",
+                        "HAS_FAILED", blocked);
+            }
+            // 显式跳过（MS8.4）：失败条目临时移出取材范围（snapshot 只收非 archive 的 DONE 条目），
+            // 重试时由 parseMaterials 恢复；"本版缺 N 项"落任务行永久记录，revision 号在 build 启动后回填。
+            for (SupplierKbEntry e : failed) kbService.setContextStage(e.getId(), "archive");
+            t.setWikiMissing(missingJson(failed));
+            taskRepo.save(t);
+            log.warn("[AdHoc] 任务 {} 用户显式勾选跳过 {} 项失败材料编译——本版缺项已永久记录: {}",
+                    taskId, failed.size(), t.getWikiMissing());
+        } else if (!t.getWikiMissing().isBlank()) {
+            t.setWikiMissing("");   // 完整编译（无跳过）→ 清掉上一版的缺项账
+            taskRepo.save(t);
+        }
+        startPipeline(taskId, STAGE_WIKI, true);   // 复用既有 WIKI 段机制：强制重建一版 + 卡点判定
+        log.info("[AdHoc] 任务 {} 用户显式触发 Wiki 编译（跳过失败项={}）", taskId, skipFailed && !failed.isEmpty());
+    }
+
+    private static JsonObject blockRow(SupplierKbEntry e, String label) {
+        JsonObject o = new JsonObject();
+        o.addProperty("id", e.getId());
+        o.addProperty("title", title(e));
+        o.addProperty("status", e.getStatus() == null ? "" : e.getStatus());
+        o.addProperty("label", label);
+        o.addProperty("error", e.getError() == null ? "" : e.getError());
+        return o;
+    }
+
+    /** MS8.1：抓取失败与解析失败分开——URL 材料（单页抓取/站点爬取）算"抓取失败"，本地文件算"解析失败" */
+    static String failKindLabel(SupplierKbEntry e) {
+        return "url".equals(e.getType()) ? "抓取失败" : "解析失败";
+    }
+
+    /** 「本版缺 N 项材料」记录（revision 在 triggerWikiBuild 拿到新版本行后回填） */
+    private static String missingJson(List<SupplierKbEntry> failed) {
+        JsonObject o = new JsonObject();
+        o.addProperty("count", failed.size());
+        JsonArray titles = new JsonArray();
+        for (SupplierKbEntry e : failed) titles.add(title(e));
+        o.add("titles", titles);
+        return o.toString();
     }
 
     // ===== 流水线（同步执行体；生产由 startPipeline 放到虚拟线程） =====
@@ -603,12 +804,37 @@ public class AdHocService {
     /** 触发一次 Wiki 编译：null=已启动（或已有并发编译），转入等待；非 null=启动失败，作为段失败原因抛出 */
     private String triggerWikiBuild(AdHocTask task) {
         try {
-            wikiService.build(wikiJob(task));
+            var row = wikiService.build(wikiJob(task));
+            attachMissingRevision(task.getId(), row == null ? null : row.getId());
             return null;
         } catch (IllegalArgumentException ex) {
             String msg = ex.getMessage() == null ? "" : ex.getMessage();
             if (msg.contains("正在编译")) return null;   // 并发编译——等待即可
             return "Wiki 编译启动失败：" + msg;
+        }
+    }
+
+    /**
+     * 把「本版缺 N 项材料」记录挂到刚启动的版本行上（MS8.4 永久账本）：wikiMissing 非空即回填/刷新
+     * revision——同一次编译里的自动重建（FAILED 重建 / 卡点重编译）缺项集合不变，账本跟着最新版本走。
+     */
+    private void attachMissingRevision(Long taskId, Long revisionId) {
+        if (revisionId == null) return;
+        try {
+            taskRepo.findById(taskId).ifPresent(t -> {
+                String m = t.getWikiMissing();
+                if (m.isBlank()) return;
+                try {
+                    JsonObject o = JsonParser.parseString(m).getAsJsonObject();
+                    o.addProperty("revision", revisionId);
+                    t.setWikiMissing(o.toString());
+                    taskRepo.save(t);
+                } catch (RuntimeException ignore) {
+                    // 记录损坏不阻断编译（横幅降级为不显示缺项账）
+                }
+            });
+        } catch (RuntimeException ex) {
+            log.warn("[AdHoc] 任务 {} 缺项账本回填版本失败: {}", taskId, ex.getMessage());
         }
     }
 
@@ -709,9 +935,10 @@ public class AdHocService {
     }
 
     /**
-     * 尚未进入当前 Wiki 版本的新增材料（S3 诚实提示）：count=条数，titles=条目标题。
-     * 判定锚点 = 最新一条 READY 版本行的创建时间（build 在该时刻取来源快照）——之后入库的条目
-     * 这一版都没吃到。Wiki 从未 READY 时返回 {@link #NONE}（"尚未就绪"话术已覆盖该情形）。
+     * 尚未编译进当前 Wiki 版本的材料变更（MS5 脏计数，S3 诚实提示）：count=条数，titles=条目标题。
+     * 判定锚点 = 最新一条 READY 版本行的创建时间（build 在该时刻取来源快照）——之后<b>新增（createdAt）
+     * 或重新解析/人工校正（updatedAt）</b>的条目这一版都没吃到。Wiki 从未 READY 时返回 {@link #NONE}
+     * （"尚未就绪"话术已覆盖该情形）。
      */
     public record PendingMaterials(int count, List<String> titles) {
         public static final PendingMaterials NONE = new PendingMaterials(0, List.of());
@@ -724,7 +951,9 @@ public class AdHocService {
             if (ready == null || ready.getCreatedAt() == null) return PendingMaterials.NONE;
             List<String> titles = new ArrayList<>();
             for (SupplierKbEntry e : kbService.list(kbCode)) {
-                if (e.getCreatedAt() != null && e.getCreatedAt().isAfter(ready.getCreatedAt())) titles.add(title(e));
+                boolean addedAfter = e.getCreatedAt() != null && e.getCreatedAt().isAfter(ready.getCreatedAt());
+                boolean changedAfter = e.getUpdatedAt() != null && e.getUpdatedAt().isAfter(ready.getCreatedAt());
+                if (addedAfter || changedAfter) titles.add(title(e));
             }
             return titles.isEmpty() ? PendingMaterials.NONE : new PendingMaterials(titles.size(), List.copyOf(titles));
         } catch (RuntimeException ex) {
@@ -748,6 +977,25 @@ public class AdHocService {
         } catch (RuntimeException ex) {
             log.warn("[AdHoc] 已移除材料盘点失败（不阻断）: kb={}, {}", kbCode, ex.getMessage());
             return 0;
+        }
+    }
+
+    /** 轻量单行读 + KB 列表比对（零文件 IO / 零指纹重算，热路径纪律同 wikiSnapshot） */
+    MaterialFacts materialFacts(String kbCode) {
+        try {
+            int staged = 0, parsing = 0, done = 0, failed = 0;
+            for (SupplierKbEntry e : kbService.list(kbCode)) {
+                switch (e.getStatus() == null ? "" : e.getStatus()) {
+                    case "DONE" -> done++;
+                    case "FAILED" -> failed++;
+                    case "STAGED", "RAW", "" -> staged++;
+                    default -> parsing++;
+                }
+            }
+            return new MaterialFacts(staged, parsing, done, failed);
+        } catch (RuntimeException ex) {
+            log.warn("[AdHoc] 材料状态盘点失败（不阻断对话）: kb={}, {}", kbCode, ex.getMessage());
+            return MaterialFacts.EMPTY;
         }
     }
 
@@ -780,23 +1028,39 @@ public class AdHocService {
     }
 
     /**
+     * 材料状态事实快照（MS7 注入头如实描述用）：staged=已登记未解析（未执行），parsing=解析/抓取进行中，
+     * done=已解析，failed=抓取/解析失败。让模型不许声称读过没有的东西。
+     */
+    public record MaterialFacts(int staged, int parsing, int done, int failed) {
+        public static final MaterialFacts EMPTY = new MaterialFacts(0, 0, 0, 0);
+        public int total() { return staged + parsing + done + failed; }
+    }
+
+    /**
      * 纯函数便于单测（A3 注入面）：拼「任务 LLM Wiki 可定位入口」头部——版本 + 索引/页面/原文路径 +
      * 页面清单（id/标题/摘要，≤{@value #MAX_HEADER_PAGES} 页，总长 ≤{@value #MAX_HEADER_CHARS} 字符）。
      * <b>只注入入口不注入全文</b>：几十页正文会吃光上下文，agent 按路径 Read 即可。
      * 措辞遵守 WORDING_RULE 纪律（本段自身无禁词；纪律句由 {@link #buildChatPrompt} 尾部统一拼接）。
      * <p>
-     * Wiki 未就绪（任务仍在 INGEST/WIKI 段，或版本行 EMPTY/BUILDING/FAILED）时<b>不注入入口段</b>，
-     * 只给一行"尚未就绪（当前阶段 X）+ 需要文档请给路径"——对话本身任何阶段都允许（见 {@link #ask}）。
+     * Wiki 未就绪（DRAFT 手动模式，或版本行 EMPTY/BUILDING/FAILED）时<b>不注入入口段</b>，
+     * 只给"当前阶段 + 材料事实"的如实说明——对话本身任何阶段都允许（见 {@link #ask}）。
      */
     static String wikiHeaderBlock(String taskName, String taskStatus, WikiSnapshot wiki) {
-        return wikiHeaderBlock(taskName, taskStatus, wiki, PendingMaterials.NONE);
+        return wikiHeaderBlock(taskName, taskStatus, wiki, PendingMaterials.NONE, MaterialFacts.EMPTY);
+    }
+
+    /** 兼容既有调用/测试的两参形态（无材料事实） */
+    static String wikiHeaderBlock(String taskName, String taskStatus, WikiSnapshot wiki, PendingMaterials pending) {
+        return wikiHeaderBlock(taskName, taskStatus, wiki, pending, MaterialFacts.EMPTY);
     }
 
     /**
-     * 带「新增材料尚未进入当前 Wiki 版本」诚实提示的版本（S3）：只要 pending 非空，提示紧跟任务名行
-     * 注入（放在最前面，防御性截断也切不掉它）——否则用户会以为模型已经读过他刚粘的原文。
+     * 带「材料变更尚未编译进当前 Wiki 版本」诚实提示 + 材料事实的版本（MS5/MS7）：
+     * pending 非空时提示紧跟任务名行注入（放在最前面，防御性截断也切不掉它）——否则用户会以为
+     * 模型已经读过他刚登记/刚重新解析的材料。facts 非空时如实写明"已登记未解析 N 条 / 已解析 M 条"。
      */
-    static String wikiHeaderBlock(String taskName, String taskStatus, WikiSnapshot wiki, PendingMaterials pending) {
+    static String wikiHeaderBlock(String taskName, String taskStatus, WikiSnapshot wiki,
+                                  PendingMaterials pending, MaterialFacts facts) {
         StringBuilder sb = new StringBuilder();
         sb.append("【临时需求任务】").append(taskName == null || taskName.isBlank() ? "(未命名)" : taskName).append('\n');
         String hint = pendingHint(pending);
@@ -804,6 +1068,9 @@ public class AdHocService {
         String status = wiki == null ? "EMPTY" : wiki.status();
         if (wiki != null && "READY".equals(status)) {
             sb.append("【任务 LLM Wiki】版本 #").append(wiki.revision()).append("（").append(wiki.sourceCount()).append(" 个来源）已就绪。\n");
+            if (facts != null && facts.staged() > 0) {
+                sb.append("另有 ").append(facts.staged()).append(" 条材料已登记但未解析，不在任何 Wiki 版本里；已解析 ").append(facts.done()).append(" 条。\n");
+            }
             String dir = wiki.directory();
             sb.append("索引先读：").append(dir).append("/wiki/index.md；页面正文 ").append(dir).append("/wiki/<页面ID>.md；原文 ").append(dir).append("/raw/<来源ID>.md（均允许 Read）。\n");
             if (!wiki.pages().isEmpty()) {
@@ -822,21 +1089,29 @@ public class AdHocService {
             }
             sb.append("规则：回答本任务接口/字段/流程问题前先读相关页面并引用页面 ID；Wiki 未覆盖的内容明说，不得猜测；只做用户本轮吩咐的事，不要重跑或中断其他任务。");
         } else {
-            // 未就绪（任务仍在 INGEST/WIKI 段，或版本行 EMPTY/BUILDING/FAILED）：不注入入口段，
-            // 只给一行阶段说明 + 指路——对话本身不设阶段门禁（见 ask），别让用户在编译期"什么都不能说"
-            sb.append("该任务 Wiki 尚未就绪（当前阶段：").append(stageHint(taskStatus, wiki))
-                    .append("），如需引用文档请直接给路径；本轮不要声称读过 Wiki，也不要猜测其内容。");
+            // 未就绪（手动模式 DRAFT / 版本行 EMPTY/BUILDING/FAILED）：不注入入口段，只给如实的阶段说明
+            // + 材料事实 + 指路——对话本身不设阶段门禁（见 ask），别让用户在编译期"什么都不能说"
+            sb.append("该任务 Wiki 尚未就绪（当前阶段：").append(stageHint(taskStatus, wiki)).append("）。");
+            if (facts != null && facts.total() > 0) {
+                sb.append("材料状态：已解析 ").append(facts.done()).append(" 条");
+                if (facts.staged() > 0) sb.append("，已登记但未解析 ").append(facts.staged()).append(" 条（模型没有读过它们）");
+                if (facts.parsing() > 0) sb.append("，解析/抓取进行中 ").append(facts.parsing()).append(" 条");
+                if (facts.failed() > 0) sb.append("，抓取/解析失败 ").append(facts.failed()).append(" 条");
+                sb.append("。");
+            }
+            sb.append("本任务为手动模式：材料需用户点「解析 / 抓取所选材料」才会解析，Wiki 需用户点「编译 LLM Wiki」才会编译。");
+            sb.append("如需引用文档请直接给路径；本轮不要声称读过 Wiki，也不要猜测其内容。");
         }
         String header = sb.toString();
         if (header.length() > MAX_HEADER_CHARS) header = header.substring(0, MAX_HEADER_CHARS) + "\n……（清单超长已截断，完整页面索引见 index.md）";
         return header;
     }
 
-    /** 纯函数便于单测：新增材料提示行（S3 诚实上下文；最多列 5 个标题，每个 ≤40 字符） */
+    /** 纯函数便于单测：材料变更提示行（MS5 脏提示 + S3 诚实上下文；最多列 5 个标题，每个 ≤40 字符） */
     static String pendingHint(PendingMaterials pending) {
         if (pending == null || pending.count() <= 0) return "";
         StringBuilder sb = new StringBuilder("⚠️ 本任务有 ").append(pending.count())
-                .append(" 条新增材料尚未进入当前 Wiki 版本（正在/待重编译），涉及：");
+                .append(" 项材料变更（新增/重新解析）尚未编译进当前 Wiki 版本，涉及：");
         int shown = 0;
         for (String t : pending.titles()) {
             if (shown >= 5) { sb.append("……等"); break; }
@@ -844,15 +1119,16 @@ public class AdHocService {
             sb.append(t != null && t.length() > 40 ? t.substring(0, 40) + "…" : t);
             shown++;
         }
-        sb.append("。回答涉及这些材料的问题前，先按知识库索引 Read 其来源/产物原文；不得声称当前 Wiki 已覆盖它们，也不得猜测其内容。");
+        sb.append("。需用户点「编译 LLM Wiki」才会生效，本版 Wiki 落后于材料。回答涉及这些材料的问题前，先按知识库索引 Read 其来源/产物原文；不得声称当前 Wiki 已覆盖它们，也不得猜测其内容。");
         return sb.toString();
     }
 
     /** 纯函数便于单测：Wiki 未就绪时的"当前阶段"说明（任务段 + 版本状态/编译阶段/失败原因） */
     static String stageHint(String taskStatus, WikiSnapshot wiki) {
-        String stage = STAGE_INGEST.equals(taskStatus) ? "入库解析中"
+        String stage = STAGE_INGEST.equals(taskStatus) ? "入库解析中（旧自动流水线遗留段）"
                 : STAGE_WIKI.equals(taskStatus) ? "编译 Wiki 中"
                 : STATUS_READY.equals(taskStatus) ? "对话待命"
+                : STATUS_DRAFT.equals(taskStatus) ? "草稿（手动模式：材料待解析 / Wiki 待编译）"
                 : taskStatus == null || taskStatus.isBlank() ? "未知" : taskStatus;
         String ws = wiki == null ? "EMPTY" : wiki.status();
         if ("BUILDING".equals(ws)) {
@@ -1090,7 +1366,8 @@ public class AdHocService {
         clearStandblock(t);
 
         String prompt = buildChatPrompt(
-                wikiHeaderBlock(t.getName(), t.getStatus(), wikiSnapshot(t.getKbCode()), pendingMaterials(t.getKbCode())),
+                wikiHeaderBlock(t.getName(), t.getStatus(), wikiSnapshot(t.getKbCode()),
+                        pendingMaterials(t.getKbCode()), materialFacts(t.getKbCode())),
                 question);
 
         AdHocChat u = new AdHocChat();
@@ -1289,15 +1566,22 @@ public class AdHocService {
         o.addProperty("updatedAt", String.valueOf(t.getUpdatedAt()));
 
         JsonArray steps = new JsonArray();
+        boolean manual = STATUS_DRAFT.equals(t.getStatus()) || STATUS_READY.equals(t.getStatus());
+        List<SupplierKbEntry> kbEntries = kbService.list(t.getKbCode());
+        WikiSnapshot wiki = wikiSnapshot(t.getKbCode());
         for (String stage : STAGES) {
             JsonObject s = new JsonObject();
             s.addProperty("key", stage);
-            s.addProperty("status", stepStatus(t.getStatus(), t.getError(), stage));
+            // 手动模式（DRAFT/READY）下步骤条按事实推导：材料聚合状态 / Wiki 版本行状态；
+            // 旧流水线段（INGEST/WIKI+error，含编译推进中）沿用 status+error 推导（存量任务口径不变）
+            String st;
+            if (manual) st = STAGE_INGEST.equals(stage) ? ingestStepFromEntries(kbEntries) : wikiStepFrom(wiki.status());
+            else st = stepStatus(t.getStatus(), t.getError(), stage);
+            s.addProperty("status", st);
             steps.add(s);
         }
         o.add("steps", steps);
 
-        WikiSnapshot wiki = wikiSnapshot(t.getKbCode());
         JsonObject w = new JsonObject();
         w.addProperty("status", wiki.status());
         if (wiki.revision() != null) w.addProperty("revision", wiki.revision());
@@ -1307,7 +1591,8 @@ public class AdHocService {
         w.addProperty("error", wiki.error());
         o.add("wiki", w);
 
-        // S3 诚实提示的页面数据源：有新增材料未进当前 Wiki 版本时，Wiki 卡显示"正在基于新增材料重编译"
+        // MS5 脏提示的页面数据源（只提示不动手）：有材料变更未编译进当前 Wiki 版本时，
+        // Wiki 卡显示「N 项材料变更尚未编译进 Wiki —— 点『编译 LLM Wiki』生效」
         PendingMaterials pending = pendingMaterials(t.getKbCode());
         o.addProperty("pendingMaterialCount", pending.count());
         JsonArray pendingTitles = new JsonArray();
@@ -1315,9 +1600,24 @@ public class AdHocService {
         o.add("pendingMaterialTitles", pendingTitles);
         // KD3 修正版：删除条目不自动重编译，只把"已移除 N 项、需手动点编译才生效"透给页面横幅
         o.addProperty("pendingRemovalCount", pendingRemovalCount(t.getKbCode()));
+        // MS8.4 永久账本：跳过失败项编译的版本缺几项材料（revision 匹配当前展示版本时横幅常驻）
+        try {
+            String m = t.getWikiMissing();
+            if (!m.isBlank()) o.add("wikiMissing", JsonParser.parseString(m).getAsJsonObject());
+        } catch (RuntimeException ignore) {
+            // 记录损坏：不阻断详情（横幅降级为不显示缺项账）
+        }
+        // 材料事实计数（MS7/前端按钮态）：未执行 / 进行中 / 已解析 / 失败
+        MaterialFacts facts = materialFacts(t.getKbCode());
+        JsonObject f = new JsonObject();
+        f.addProperty("staged", facts.staged());
+        f.addProperty("parsing", facts.parsing());
+        f.addProperty("done", facts.done());
+        f.addProperty("failed", facts.failed());
+        o.add("materialFacts", f);
 
         JsonArray entries = new JsonArray();
-        for (SupplierKbEntry e : kbService.list(t.getKbCode())) {
+        for (SupplierKbEntry e : kbEntries) {
             JsonObject eo = new JsonObject();
             eo.addProperty("id", e.getId());
             eo.addProperty("title", e.getTitle());
@@ -1326,9 +1626,11 @@ public class AdHocService {
             eo.addProperty("source", e.getSource());
             eo.addProperty("error", e.getError());
             eo.addProperty("mdPath", e.getMdPath() == null ? "" : e.getMdPath());
+            // MS8.1：抓取失败与解析失败分开标注（URL=抓取失败，本地文件=解析失败）
+            if ("FAILED".equals(e.getStatus())) eo.addProperty("failKind", failKindLabel(e));
             // 站点条目进度透出（SC2）：crawlNow/persistPages 每页边界回写 metaJson 的
-            // found/loaded/failed/pending/partial——页面据此显示「已入 N 页 / 共发现 M 页」，
-            // meta 解析失败按非站点条目降级（不阻断详情）
+            // found/loaded/failed/pending/partial——页面据此显示「共/成功/失败」三个数；
+            // attempts/lastFailedAt（MS8.5 重试历史）一并透出；meta 解析失败按普通条目降级（不阻断详情）
             try {
                 JsonObject m = JsonParser.parseString(
                         e.getMetaJson() == null || e.getMetaJson().isBlank() ? "{}" : e.getMetaJson()).getAsJsonObject();
@@ -1339,6 +1641,9 @@ public class AdHocService {
                     }
                     if (m.has("partial") && m.get("partial").isJsonPrimitive()) eo.add("partial", m.get("partial"));
                 }
+                for (String k : List.of("attempts", "lastFailedAt")) {
+                    if (m.has(k) && m.get(k).isJsonPrimitive()) eo.add(k, m.get(k));
+                }
             } catch (RuntimeException ignore) {
                 // metaJson 不是合法 JSON：按普通条目展示
             }
@@ -1346,6 +1651,33 @@ public class AdHocService {
         }
         o.add("kbEntries", entries);
         return o;
+    }
+
+    /** 纯函数便于单测：手动模式下「解析材料」步骤的展示状态（由条目事实聚合，不由任务 status 推导） */
+    static String ingestStepFromEntries(List<SupplierKbEntry> entries) {
+        if (entries == null || entries.isEmpty()) return "PENDING";
+        boolean anyFailed = false, anyBusy = false, allDone = true;
+        for (SupplierKbEntry e : entries) {
+            switch (e.getStatus() == null ? "" : e.getStatus()) {
+                case "DONE" -> { }
+                case "FAILED" -> { anyFailed = true; allDone = false; }
+                case "STAGED", "RAW" -> allDone = false;
+                default -> { anyBusy = true; allDone = false; }
+            }
+        }
+        if (anyBusy) return "RUNNING";
+        if (anyFailed) return "FAILED";
+        return allDone ? "DONE" : "PENDING";
+    }
+
+    /** 纯函数便于单测：手动模式下「编译 Wiki」步骤的展示状态（由最新版本行状态推导） */
+    static String wikiStepFrom(String wikiStatus) {
+        return switch (wikiStatus == null ? "EMPTY" : wikiStatus) {
+            case "READY" -> "DONE";
+            case "BUILDING" -> "RUNNING";
+            case "FAILED" -> "FAILED";
+            default -> "PENDING";
+        };
     }
 
     // ===== 小工具 =====

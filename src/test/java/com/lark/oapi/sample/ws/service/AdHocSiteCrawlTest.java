@@ -1,6 +1,7 @@
 package com.lark.oapi.sample.ws.service;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.lark.oapi.sample.ws.model.entity.AdHocChat;
 import com.lark.oapi.sample.ws.model.entity.AdHocTask;
 import com.lark.oapi.sample.ws.model.entity.BotInstance;
@@ -30,12 +31,14 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.*;
 
 /**
- * 临时需求·暴露同站点 BFS 递归抓取（11-24-adhoc-site-crawl SC1–SC5）mockito 纯单测：
- * AC1 勾选 → URL 行按 site=true 入库（本地文件行不受影响）/ AC2 不勾选走 4 参老调用（单页语义一字不变）/
- * AC3-AC5 站点条目未完成（PARSING/超时/超限 FAILED）时绝不触发 Wiki 编译 /
- * AC4 200 页超限的 SiteCrawler 原始错误逐字透传到任务段失败原因 /
- * AC6 同一 URL 重复追加命中 type+source 去重 / SC5 一条站点来源按一条计待处理材料 /
- * SC2 detail() 把 meta 的 found/loaded/failed/pending/partial 透传给页面。
+ * 临时需求·同站点 BFS 递归抓取在<b>手动阶段模型</b>下的口径（11-24-adhoc-site-crawl SC1–SC5 →
+ * 11-24-adhoc-manual-stages MS3/MS4/MS8 改判）mockito 纯单测：
+ * MS3 「BFS 整站递归的选择从"添加时"挪到"执行时"」：创建/追加只登记 STAGED（不写 meta.site、不触发爬虫），
+ * 点「解析 / 抓取所选材料」时才由 site 参数决定单页/同站点递归（≤200 页，{@link SiteCrawler} 一行未改）/
+ * MS4+MS8.4 站点条目 STAGED/PARSING/超限 FAILED 时点编译 → 拦住并点名（默认路径必须走"拦"），
+ * 200 页超限的 SiteCrawler 原始错误逐字铺出；显式勾选跳过 → 缺项永久记录（wikiMissing）/
+ * AC6 同一 URL 重复追加命中 type+source 去重 / SC5 一条站点来源按一条计脏 /
+ * SC2 detail() 把 meta 的 found/loaded/failed/pending/partial（+attempts/lastFailedAt）透传给页面。
  * <p>
  * 真实 HTTP 层的 BFS 行为（多层页/md+html 混合链接/201 页超限站/慢页失败页/取消）见
  * {@link SiteCrawlHttpFixtureTest}（本地 HttpServer 夹具，不访问外网）；深层页面正文进编译输入见
@@ -81,7 +84,7 @@ class AdHocSiteCrawlTest {
         final List<SupplierKbEntry> kbEntries = new ArrayList<>();
         /** reparse 后条目转到的状态；"SITE_PARSING" = 站点抓取进行中（模拟 crawlNow 置 PARSING） */
         String reparseResult = "DONE";
-        /** reparse 置 SITE_PARSING 时写进条目的进度 meta（页面「已入 N 页 / 共发现 M 页」数据源） */
+        /** reparse 置 SITE_PARSING 时写进条目的进度 meta（页面「共/成功/失败」数据源） */
         String siteProgressMeta = "{\"site\":true,\"found\":5,\"loaded\":2,\"failed\":0,\"pending\":3}";
         /** FAILED 时的错误文本（超限场景 = SiteCrawler 原始容量错误，逐字） */
         String reparseError = "抓取超时";
@@ -89,32 +92,17 @@ class AdHocSiteCrawlTest {
         String buildResult = "READY";
         long nextRevisionId = 78L;
         final AtomicInteger builds = new AtomicInteger();
-        final AtomicInteger sleeps = new AtomicInteger();
-        /** build 调用瞬间的 KB 条目状态快照（断言"全部 DONE 之后才编译"，同 AdHocAppendSourcesTest） */
+        /** build 调用瞬间的 KB 条目状态快照（断言"全部 DONE 之后才编译"） */
         final List<String> statusAtBuild = new ArrayList<>();
-        /** 站点条目从 PARSING 翻到 DONE 那一刻的 build 计数（必须为 0 = 抓取期间没编译过） */
-        final AtomicInteger buildsWhenCrawlFinished = new AtomicInteger(-1);
         final List<AdHocChat> chats = new ArrayList<>();
 
         AdHocTask task;
-        /** 第 N 次 sleep 时把 PARSING 的站点条目翻成 DONE（模拟抓取完成；-1=不翻，永远抓不完） */
-        int finishCrawlAtSleep = -1;
-        String doneMeta = "{\"site\":true,\"found\":5,\"loaded\":5,\"failed\":0,\"pending\":0}";
 
         Harness() {
             service = new AdHocService(taskRepo, chatRepo, instanceRepo, kb, wiki, wikiRevisions, claude, feishu);
             service.pollIntervalMs = 2;
             service.stepTimeoutMs = 10_000;
-            service.sleeper = ms -> {
-                int n = sleeps.incrementAndGet();
-                if (n == finishCrawlAtSleep) {
-                    kbEntries.stream().filter(e -> "PARSING".equals(e.getStatus())).forEach(e -> {
-                        e.setStatus("DONE");
-                        e.setMetaJson(doneMeta);
-                    });
-                    buildsWhenCrawlFinished.set(builds.get());
-                }
-            };
+            service.sleeper = ms -> { };
             service.starter = (name, r) -> r.run();   // 同步执行流水线
 
             when(taskRepo.save(any(AdHocTask.class))).thenAnswer(inv -> {
@@ -139,7 +127,21 @@ class AdHocSiteCrawlTest {
             when(kb.exists(anyString(), anyString(), anyString())).thenAnswer(inv -> kbEntries.stream()
                     .anyMatch(e -> e.getType().equals(inv.getArgument(1, String.class))
                             && e.getSource().equals(inv.getArgument(2, String.class))));
-            // 4 参老调用（单页语义）与 5 参站点调用分别建条目——mock 上两个重载互不委托，验证口径干净
+            // MS2：创建/追加只登记 STAGED（不写 meta.site——BFS 选择挪到执行时）
+            when(kb.stage(anyString(), anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
+                SupplierKbEntry e = new SupplierKbEntry();
+                e.setId((long) (kbEntries.size() + 1));
+                e.setKbCode(inv.getArgument(0));
+                e.setType(inv.getArgument(1));
+                e.setSource(inv.getArgument(2));
+                e.setTitle("条目-" + inv.getArgument(2));
+                e.setStatus("STAGED");
+                e.setMetaJson("{}");
+                e.setCreatedAt(LocalDateTime.now());
+                kbEntries.add(e);
+                return e;
+            });
+            // 旧 add 通道只服务 legacy retryStage（INGEST 重跑）——新流程绝不允许走到
             when(kb.add(anyString(), anyString(), anyString(), nullable(String.class))).thenAnswer(inv ->
                     newEntry(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2), false));
             when(kb.add(anyString(), anyString(), anyString(), nullable(String.class), anyBoolean())).thenAnswer(inv ->
@@ -159,8 +161,7 @@ class AdHocSiteCrawlTest {
                 return new SupplierKbService.Appended(e, true);
             });
             doAnswer(inv -> {
-                SupplierKbEntry e = kbEntries.stream()
-                        .filter(x -> x.getId().equals(inv.getArgument(0, Long.class))).findFirst().orElse(null);
+                SupplierKbEntry e = entry(inv.getArgument(0, Long.class));
                 if (e != null) {
                     e.setStatus(reparseResult);
                     if ("SITE_PARSING".equals(reparseResult)) {
@@ -172,6 +173,21 @@ class AdHocSiteCrawlTest {
                 }
                 return null;
             }).when(kb).reparse(anyLong());
+            doAnswer(inv -> {
+                SupplierKbEntry e = entry(inv.getArgument(0, Long.class));
+                if (e != null) {
+                    JsonObject m = JsonParser.parseString(
+                            e.getMetaJson() == null || e.getMetaJson().isBlank() ? "{}" : e.getMetaJson()).getAsJsonObject();
+                    if (inv.getArgument(1, Boolean.class)) m.addProperty("site", true); else m.remove("site");
+                    e.setMetaJson(m.toString());
+                }
+                return null;
+            }).when(kb).setSiteMode(anyLong(), anyBoolean());
+            doAnswer(inv -> {
+                SupplierKbEntry e = entry(inv.getArgument(0, Long.class));
+                if (e != null) e.setContextStage(inv.getArgument(1, String.class));
+                return null;
+            }).when(kb).setContextStage(anyLong(), anyString());
 
             when(wikiRevisions.findFirstByKbCodeOrderByIdDesc(anyString()))
                     .thenAnswer(inv -> Optional.ofNullable(wikiRow));
@@ -198,6 +214,10 @@ class AdHocSiteCrawlTest {
                     .thenAnswer(inv -> "好的，已处理。");
             when(feishu.notifyUserChecked(nullable(Long.class), nullable(String.class), nullable(String.class)))
                     .thenAnswer(inv -> FeishuBotService.NotifyResult.OK);
+        }
+
+        SupplierKbEntry entry(Long id) {
+            return kbEntries.stream().filter(x -> x.getId().equals(id)).findFirst().orElse(null);
         }
 
         private SupplierKbEntry newEntry(String kbCode, String type, String source, boolean site) {
@@ -230,6 +250,7 @@ class AdHocSiteCrawlTest {
             old.setId(1L); old.setKbCode("adhoc-1"); old.setType("url");
             old.setSource("https://docs.acme.com/api"); old.setStatus("DONE"); old.setTitle("旧接口文档");
             old.setCreatedAt(LocalDateTime.now().minusDays(1));
+            old.setUpdatedAt(LocalDateTime.now().minusDays(1));
             old.setMetaJson("{}");
             kbEntries.add(old);
 
@@ -241,80 +262,108 @@ class AdHocSiteCrawlTest {
     private static final String CAPACITY_ERROR =
             "发现第 201 个页面，超出同站点 200 页上限——本次导入不完整，请缩小范围或分批导入";
 
-    // ===== AC1 / SC1：创建勾选 → URL 行按 site=true 入库，本地文件行不受影响 =====
+    // ===== MS3：创建只登记（siteCrawl 只是任务级默认值），BFS 的选择挪到点「解析」时 =====
 
     @Test
-    void createWithSiteCrawlAddsUrlLinesAsSiteEntriesOnly(@TempDir java.nio.file.Path dir) throws Exception {
+    void createWithSiteCrawlOnlyStagesAndPersistsDefaultWithoutCrawling(@TempDir java.nio.file.Path dir) throws Exception {
         var h = new Harness();
         java.nio.file.Path pdf = dir.resolve("supplier-api.pdf");
-        java.nio.file.Files.writeString(pdf, "dummy");   // create 预检只要求文件真实存在（pdf 内容校验在入库管线）
+        java.nio.file.Files.writeString(pdf, "dummy");   // 登记预检只要求文件真实存在（内容校验在解析时）
 
         var t = h.service.create("整站抓取任务", 5L,
                 "https://docs.acme.com/api\n" + pdf, true);
 
-        assertTrue(t.isSiteCrawl(), "勾选必须持久化到任务行（重试本段/重启续跑不静默降级成单页）");
-        // URL 行走 5 参 site=true；本地 pdf 行仍走 4 参老调用（开关只作用于 URL 行）
-        verify(h.kb).add("adhoc-1", "url", "https://docs.acme.com/api", null, true);
-        verify(h.kb).add("adhoc-1", "pdf", pdf.toString(), null);
-        verify(h.kb, never()).add(anyString(), eq("pdf"), anyString(), nullable(String.class), anyBoolean());
-        // 站点条目 meta.site=true（newEntry 按 site 参数落 meta，模拟 SupplierKbService.add 的真实行为）
-        SupplierKbEntry siteEntry = h.kbEntries.stream().filter(e -> "url".equals(e.getType())).findFirst().orElseThrow();
-        assertEquals("{\"site\":true}", siteEntry.getMetaJson());
-        assertEquals("READY", h.task.getStatus(), "mock 解析全 DONE → 流水线照常推进到对话待命");
-        assertEquals(1, h.builds.get());
-        System.out.println("[AC1] site条目 meta=" + siteEntry.getMetaJson() + ", 任务行 siteCrawl=" + t.isSiteCrawl()
-                + ", builds=" + h.builds.get() + ", 终态=" + h.task.getStatus());
+        assertEquals("DRAFT", t.getStatus(), "创建 = 空任务（MS1），不启动任何阶段");
+        assertTrue(t.isSiteCrawl(), "siteCrawl 保留为解析动作的任务级默认值（执行时可覆盖，非幽灵开关）");
+        // 只登记：URL 与 pdf 都走 stage → STAGED；meta.site 不写（BFS 决定属于执行时）
+        verify(h.kb).stage("adhoc-1", "url", "https://docs.acme.com/api", null);
+        verify(h.kb).stage("adhoc-1", "pdf", pdf.toString(), null);
+        assertEquals("STAGED", h.kbEntries.get(0).getStatus());
+        assertFalse(SupplierKbService.isSiteCrawl(h.kbEntries.get(0)), "添加时不得写 meta.site（加一个 URL ≠ 要爬全站）");
+        // 零抓取 / 零解析 / 零编译
+        verify(h.kb, never()).reparse(anyLong());
+        verify(h.kb, never()).setSiteMode(anyLong(), anyBoolean());
+        verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class), anyBoolean());
+        assertEquals(0, h.builds.get());
+        System.out.println("[MS3-创建] 条目状态=" + h.kbEntries.get(0).getStatus()
+                + ", meta=" + h.kbEntries.get(0).getMetaJson() + ", siteCrawl默认=" + t.isSiteCrawl()
+                + ", reparse=0, builds=" + h.builds.get() + ", 任务态=" + t.getStatus());
     }
 
-    // ===== AC2：不勾选 → 与今天完全一致（4 参老调用，5 参一次都不出现） =====
-
     @Test
-    void createWithoutSiteCrawlKeepsLegacySinglePageSemantics() {
+    void createWithoutSiteCrawlKeepsSinglePageDefault() {
         var h = new Harness();
 
         var t = h.service.create("单页任务", 5L, "https://docs.acme.com/api");
 
+        assertEquals("DRAFT", t.getStatus());
         assertFalse(t.isSiteCrawl());
-        verify(h.kb).add("adhoc-1", "url", "https://docs.acme.com/api", null);
+        verify(h.kb).stage("adhoc-1", "url", "https://docs.acme.com/api", null);
         verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class), anyBoolean());
         SupplierKbEntry e = h.kbEntries.get(0);
         assertFalse(SupplierKbService.isSiteCrawl(e), "不勾选不得写 meta.site（isSiteCrawl=解析分派爬虫的唯一判据）");
-        assertEquals("READY", h.task.getStatus());
-        System.out.println("[AC2] 不勾选：4参add调用=1, 5参add调用=0, metaJson=" + e.getMetaJson()
-                + ", 终态=" + h.task.getStatus());
+        assertEquals(0, h.builds.get());
     }
 
-    /** 追加面板同一开关：URL 行 site=true，聊天记录/笔记走 appendText 不受影响 */
+    /** MS3 执行时选择①：点「解析（同站点递归）」→ 这时才写 meta.site=true 并触发爬虫（reparse → crawlNow 分派） */
     @Test
-    void appendSourcesWithSiteCrawlUsesSiteAddForUrlLinesOnly() {
+    void parseMaterialsWithSiteTrueChoosesBfsAtExecutionTime() {
+        var h = new Harness();
+        h.service.create("整站抓取任务", 5L, "https://docs.acme.com/api");
+        h.reparseResult = "SITE_PARSING";   // 模拟 crawlNow：置 PARSING + 进度 meta
+
+        JsonObject out = h.service.parseMaterials(1L, List.of(), true);
+
+        assertEquals(1, out.getAsJsonArray("started").size(), out.toString());
+        // 执行时才决定 BFS：先写模式，再触发解析（isSiteCrawl → crawlNow，SiteCrawler 语义一行未改）
+        var order = inOrder(h.kb);
+        order.verify(h.kb).setSiteMode(1L, true);
+        order.verify(h.kb).reparse(1L);
+        assertTrue(SupplierKbService.isSiteCrawl(h.entry(1L)), "meta.site 在点解析时才落上");
+        assertEquals("PARSING", h.entry(1L).getStatus(), "站点抓取进行中");
+        assertEquals(0, h.builds.get(), "解析动作不含任何 Wiki 编译");
+        System.out.println("[MS3-执行时BFS] started=" + out.getAsJsonArray("started")
+                + ", meta=" + h.entry(1L).getMetaJson() + ", builds=" + h.builds.get());
+    }
+
+    /** MS3 执行时选择②：点「解析（单页）」→ 只有这一次动作产生抓取，页数=1（不写 meta.site） */
+    @Test
+    void parseMaterialsWithSiteFalseKeepsSinglePageSemantics() {
+        var h = new Harness();
+        h.service.create("单页任务", 5L, "https://docs.acme.com/api");
+        h.reparseResult = "DONE";
+
+        JsonObject out = h.service.parseMaterials(1L, List.of(), false);
+
+        assertEquals(1, out.getAsJsonArray("started").size(), out.toString());
+        verify(h.kb).setSiteMode(1L, false);
+        verify(h.kb, times(1)).reparse(1L);
+        assertFalse(SupplierKbService.isSiteCrawl(h.entry(1L)), "单页解析不得写 meta.site");
+        assertEquals("DONE", h.entry(1L).getStatus());
+        assertEquals(0, h.builds.get());
+    }
+
+    /** 追加面板不再有站点开关：URL 行只登记 STAGED，聊天记录走 appendText（内容即材料） */
+    @Test
+    void appendSourcesRegistersStagedWithoutAnySiteFlag() {
         var h = new Harness();
         h.givenReadyTaskWithWiki();
 
         JsonObject out = h.service.appendSources(1L, "https://docs.acme.com/api-v2", "群里确认字段改 v2", null,
-                null, null, null, true);
+                null, null, null);
 
-        verify(h.kb).add("adhoc-1", "url", "https://docs.acme.com/api-v2", null, true);
+        verify(h.kb).stage("adhoc-1", "url", "https://docs.acme.com/api-v2", null);
         verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class));
+        verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class), anyBoolean());
         verify(h.kb).appendText("adhoc-1", "chat", null, "群里确认字段改 v2", null, null);
         assertEquals(2, out.getAsJsonArray("added").size(), out.toString());
-        assertTrue(out.get("wikiRebuildQueued").getAsBoolean());
-        assertEquals("READY", h.task.getStatus(), "同步 starter 下重编译跑完回到待命");
-        System.out.println("[SC1-追加] added=" + out.getAsJsonArray("added") + ", rebuild=" + out.get("wikiRebuildQueued"));
+        assertFalse(out.get("wikiRebuildQueued").getAsBoolean(), "追加永不自动重编译");
+        assertEquals(0, h.builds.get());
+        assertFalse(SupplierKbService.isSiteCrawl(h.entry(2L)), "追加时不得替用户决定爬全站");
+        System.out.println("[MS2-追加] added=" + out.getAsJsonArray("added") + ", rebuild=" + out.get("wikiRebuildQueued"));
     }
 
-    /** 追加面板不勾选：沿用 7 参老签名 → 4 参 add，既有调用方一字不改（AC2 的追加口径） */
-    @Test
-    void appendSourcesWithoutSiteCrawlKeepsLegacyCalls() {
-        var h = new Harness();
-        h.givenReadyTaskWithWiki();
-
-        h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null);
-
-        verify(h.kb).add("adhoc-1", "url", "https://docs.acme.com/api-v2", null);
-        verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class), anyBoolean());
-    }
-
-    /** 任务行标记是重试/重启续跑的锚点：INGEST 重跑时未入库的 URL 行仍按站点条目建，不静默降级 */
+    /** legacy 锚点：旧自动流水线创建、停在 INGEST 的存量任务，「重试本段」仍按任务行 siteCrawl 走 5 参 add（行为不变） */
     @Test
     void retryStageAfterRestartKeepsSiteFlagFromTaskRow() {
         var h = new Harness();
@@ -326,7 +375,7 @@ class AdHocSiteCrawlTest {
         h.task.setInstanceId(5L);
         h.task.setStatus("INGEST");
         h.task.setWikiStatus("EMPTY");
-        h.task.setError("服务重启中断了流水线，请重试本段");
+        h.task.setError("上次执行因服务重启中断，已停在原阶段（INGEST）——请手动继续");
         h.task.setSiteCrawl(true);
         // kbEntries 为空 = 上个进程在入库前就被杀
 
@@ -335,100 +384,105 @@ class AdHocSiteCrawlTest {
         verify(h.kb).add("adhoc-1", "url", "https://docs.acme.com/api", null, true);
         verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class));
         assertEquals("READY", h.task.getStatus());
-        System.out.println("[SC1-重试] 重启后续跑仍按 site=true 入库, 终态=" + h.task.getStatus());
+        System.out.println("[SC1-legacy重试] 重启后手动重试仍按 site=true 入库, 终态=" + h.task.getStatus());
     }
 
-    // ===== AC5 / SC4：站点抓取未完成（PARSING）→ 绝不触发 Wiki 编译；全 DONE 后才 build =====
+    // ===== MS4：站点条目未就绪（STAGED/PARSING）→ 点编译被拦且点名，绝不触发 build =====
 
     @Test
-    void siteEntryParsingBlocksWikiBuildUntilAllPagesDone() {
+    void buildWikiBlockedWhileSiteEntryParsing() {
         var h = new Harness();
-        h.reparseResult = "SITE_PARSING";   // 站点条目进入抓取中（PARSING + 进度 meta）
-        h.finishCrawlAtSleep = 3;           // 第 3 次轮询睡眠时抓取完成 → DONE
-
-        h.service.create("整站抓取任务", 5L, "https://docs.acme.com/api", true);
-
-        assertEquals(0, h.buildsWhenCrawlFinished.get(),
-                "抓取完成那一刻 build 计数必须还是 0（INGEST 段在等站点条目，Wiki 没被提前触发）");
-        assertEquals(1, h.builds.get(), "全部 DONE 之后才编译了一版");
-        assertEquals(List.of("DONE"), h.statusAtBuild, "build 取材瞬间站点条目必须已 DONE");
-        assertEquals("READY", h.task.getStatus());
-        assertEquals("READY", h.task.getWikiStatus());
-        System.out.println("[SC4] 抓取完成时builds=" + h.buildsWhenCrawlFinished.get()
-                + ", 最终builds=" + h.builds.get() + ", build时条目状态=" + h.statusAtBuild);
-    }
-
-    /** 站点条目永远停在 PARSING（慢站/卡住）→ INGEST 段超时失败，Wiki 一次都没编译 */
-    @Test
-    void siteEntryNeverFinishingTimesOutWithoutAnyWikiBuild() {
-        var h = new Harness();
+        h.service.create("整站抓取任务", 5L, "https://docs.acme.com/api");
         h.reparseResult = "SITE_PARSING";
-        h.finishCrawlAtSleep = -1;          // 永不完成
-        h.service.stepTimeoutMs = 20;       // 快进超时（2ms 轮询 × 10 次）
+        h.service.parseMaterials(1L, List.of(), true);   // 抓取进行中（PARSING + 进度 meta）
 
-        h.service.create("卡住的整站任务", 5L, "https://docs.acme.com/api", true);
-
-        assertEquals("INGEST", h.task.getStatus(), "停在 INGEST 段失败");
-        assertTrue(h.task.getError().contains("文档解析等待超时"), h.task.getError());
+        var ex = assertThrows(AdHocService.BuildBlockedException.class, () -> h.service.buildWiki(1L, false));
+        assertEquals("NOT_PARSED", ex.kind, "进行中的材料不可跳过——没有 skip 选项");
+        assertTrue(ex.getMessage().contains("条目-https://docs.acme.com/api"), "必须点名是哪几条: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("解析进行中"), ex.getMessage());
         assertEquals(0, h.builds.get(), "站点条目未完成 → Wiki 编译一次都不得触发");
         verify(h.wiki, never()).build(any(SupplierJob.class));
-        System.out.println("[SC4-超时] task.error=" + h.task.getError() + ", builds=" + h.builds.get());
+        // skipFailed=true 也拦（进行中的材料没有跳过语义）
+        assertThrows(AdHocService.BuildBlockedException.class, () -> h.service.buildWiki(1L, true));
+        assertEquals(0, h.builds.get());
+        System.out.println("[MS4-拦截] " + ex.getMessage());
     }
-
-    // ===== AC4 / SC3：200 页超限 → SiteCrawler 原始错误逐字透传，FAILED，不编译、不算就绪 =====
 
     @Test
-    void capacityOverLimitPropagatesOriginalCrawlerErrorAndSkipsWiki() {
+    void buildWikiBlockedWhenSiteEntryStillStaged() {
         var h = new Harness();
-        h.reparseResult = "FAILED";
-        h.reparseError = CAPACITY_ERROR;   // crawlNow 落进条目 error 的原文（truncErr 400 内不截断）
+        h.service.create("整站抓取任务", 5L, "https://docs.acme.com/api");   // STAGED，从未解析
 
-        h.service.create("超限整站任务", 5L, "https://docs.acme.com/api", true);
-
-        assertEquals("INGEST", h.task.getStatus(), "段失败停在 INGEST，不得进 WIKI");
-        assertTrue(h.task.getError().contains(CAPACITY_ERROR),
-                "任务段失败原因必须逐字含 SiteCrawler 原始容量错误，实际=" + h.task.getError());
-        assertFalse(h.task.getError().contains("部分成功"), "禁止截成部分成功");
-        assertEquals(0, h.builds.get(), "超限失败不得触发 Wiki 编译");
-        verify(h.wiki, never()).build(any(SupplierJob.class));
-        SupplierKbEntry e = h.kbEntries.get(0);
-        assertEquals("FAILED", e.getStatus(), "条目如实 FAILED，不计入已就绪材料");
-        System.out.println("[AC4] 条目error原文=" + e.getError());
-        System.out.println("[AC4] 任务段失败原文=" + h.task.getError());
+        var ex = assertThrows(AdHocService.BuildBlockedException.class, () -> h.service.buildWiki(1L, false));
+        assertEquals("NOT_PARSED", ex.kind);
+        assertTrue(ex.getMessage().contains("未执行"), ex.getMessage());
+        assertEquals(0, h.builds.get(), "不许偷偷只用已解析的那部分编一个缺页 Wiki");
     }
 
-    // ===== AC6：同一 URL 行重复追加命中 type+source 去重，不因站点目录重复入库 =====
+    // ===== MS8.4 / AC10+AC11：200 页超限 → 原始错误逐字点名；默认拦，显式跳过才编译并永久记缺 =====
+
+    @Test
+    void capacityOverLimitBlocksBuildWithOriginalCrawlerErrorUntilExplicitSkip() {
+        var h = new Harness();
+        h.service.create("超限整站任务", 5L, "https://docs.acme.com/api");
+        h.reparseResult = "FAILED";
+        h.reparseError = CAPACITY_ERROR;   // crawlNow 落进条目 error 的原文（truncErr 400 内不截断）
+        h.service.parseMaterials(1L, List.of(), true);
+
+        SupplierKbEntry e = h.kbEntries.get(0);
+        assertEquals("FAILED", e.getStatus(), "条目如实 FAILED，不计入已就绪材料");
+        assertEquals(CAPACITY_ERROR, e.getError(), "条目上保留 SiteCrawler 原始容量错误逐字");
+
+        // 默认路径必须走"拦"：点名 + 原始原因铺出，零编译
+        var ex = assertThrows(AdHocService.BuildBlockedException.class, () -> h.service.buildWiki(1L, false));
+        assertEquals("HAS_FAILED", ex.kind, "失败项才给显式跳过选项");
+        assertTrue(ex.getMessage().contains(CAPACITY_ERROR), "拦截必须逐字带原始错误: " + ex.getMessage());
+        assertTrue(ex.getMessage().contains("抓取失败"), "URL 材料标注为抓取失败（与解析失败区分）");
+        assertEquals(1, ex.blocked.size());
+        assertEquals(CAPACITY_ERROR, ex.blocked.get(0).getAsJsonObject().get("error").getAsString());
+        assertEquals(0, h.builds.get(), "默认不给跳过：缺页 Wiki 看着正常，比红着更危险");
+
+        // 用户显式勾选跳过 → 才编译；"本版缺 N 项"永久记录并挂到新版本行
+        h.reparseResult = "DONE";   // 之后的编译等待不再受影响（同步 starter 一次跑完）
+        h.service.buildWiki(1L, true);
+        assertEquals(1, h.builds.get(), "显式跳过后真的 build 一次");
+        assertEquals("archive", e.getContextStage(), "被跳过的失败材料移出本版取材范围（重试时恢复）");
+        assertEquals("READY", h.task.getStatus());
+        JsonObject missing = JsonParser.parseString(h.task.getWikiMissing()).getAsJsonObject();
+        assertEquals(1, missing.get("count").getAsInt(), h.task.getWikiMissing());
+        assertEquals(78L, missing.get("revision").getAsLong(), "缺项账挂到刚编译的版本行（永久记录）");
+        assertTrue(missing.getAsJsonArray("titles").get(0).getAsString().contains("docs.acme.com"));
+        System.out.println("[MS8.4] 条目error原文=" + e.getError());
+        System.out.println("[MS8.4] wikiMissing=" + h.task.getWikiMissing());
+    }
+
+    // ===== AC6：同一 URL 行重复追加命中 type+source 去重 =====
 
     @Test
     void duplicateSiteUrlAppendDedupsByTypeAndSource() {
         var h = new Harness();
         h.givenReadyTaskWithWiki();
 
-        var first = h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null,
-                null, null, null, true);
-        assertTrue(first.get("wikiRebuildQueued").getAsBoolean());
-        assertEquals(1, h.builds.get());
+        h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null);
+        var second = h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null);
 
-        var second = h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null,
-                null, null, null, true);
         assertEquals(0, second.getAsJsonArray("added").size(), second.toString());
         assertEquals(1, second.getAsJsonArray("duplicated").size(), second.toString());
-        assertFalse(second.get("wikiRebuildQueued").getAsBoolean(), "全部去重命中不得再排队重编译");
-        assertEquals(1, h.builds.get(), "两次追加只允许一次重编译");
+        assertFalse(second.get("wikiRebuildQueued").getAsBoolean());
+        assertEquals(0, h.builds.get(), "追加永不自动编译");
         assertEquals(2, h.kbEntries.size(), "站点条目只有一条（旧 1 + 新 1），不因站点目录重复入库");
-        verify(h.kb, times(1)).add(anyString(), anyString(), anyString(), nullable(String.class), anyBoolean());
+        verify(h.kb, times(1)).stage(anyString(), anyString(), anyString(), nullable(String.class));
         System.out.println("[AC6] second=" + second);
     }
 
-    // ===== SC5：一条站点来源按一条计待处理材料（200 页不算 200 条） =====
+    // ===== SC5：一条站点来源按一条计脏（200 页不算 200 条） =====
 
     @Test
     void siteEntryCountsAsOnePendingMaterialNotPerPage() {
         var h = new Harness();
         h.givenReadyTaskWithWiki();
-        h.service.starter = (name, r) -> { };   // 重编译排队中，新版本未产出
 
-        h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null, true);
+        h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null);
         // 模拟 crawlNow 完成后的 meta：200 页全部载入
         SupplierKbEntry siteEntry = h.kbEntries.get(1);
         siteEntry.setMetaJson("{\"site\":true,\"found\":200,\"loaded\":200,\"failed\":0,\"pending\":0}");
@@ -439,31 +493,33 @@ class AdHocSiteCrawlTest {
 
         JsonObject detail = h.service.detail(1L);
         assertEquals(1, detail.get("pendingMaterialCount").getAsInt(), detail.toString());
+        assertEquals(0, h.builds.get(), "只提示不动手");
         System.out.println("[SC5] pendingMaterialCount=" + detail.get("pendingMaterialCount")
                 + ", titles=" + detail.getAsJsonArray("pendingMaterialTitles"));
     }
 
-    // ===== SC2：detail() 把站点进度透传给页面（已入 N 页 / 共发现 M 页 + 产物目录） =====
+    // ===== SC2 + MS8.3/8.5：detail() 透传站点进度三个数 + 重试历史 =====
 
     @Test
     void detailCarriesSiteProgressFieldsForEntryRows() {
         var h = new Harness();
         h.givenReadyTaskWithWiki();
-        h.service.starter = (name, r) -> { };
-        h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null, true);
+        h.service.appendSources(1L, "https://docs.acme.com/api-v2", null, null, null, null, null);
         SupplierKbEntry siteEntry = h.kbEntries.get(1);
         siteEntry.setStatus("DONE");
-        siteEntry.setMetaJson("{\"site\":true,\"found\":42,\"loaded\":40,\"failed\":2,\"pending\":0,\"partial\":true}");
+        siteEntry.setMetaJson("{\"site\":true,\"found\":42,\"loaded\":40,\"failed\":2,\"pending\":0,\"partial\":true,\"attempts\":2,\"lastFailedAt\":\"2026-11-24T10:00:00\"}");
         siteEntry.setMdPath("D:\\kb\\adhoc-1\\site-2\\index.md");
 
         JsonObject detail = h.service.detail(1L);
         JsonObject eo = detail.getAsJsonArray("kbEntries").get(1).getAsJsonObject();
         assertTrue(eo.get("site").getAsBoolean());
-        assertEquals(42, eo.get("found").getAsInt());
-        assertEquals(40, eo.get("loaded").getAsInt());
-        assertEquals(2, eo.get("failed").getAsInt());
+        assertEquals(42, eo.get("found").getAsInt(), "MS8.3 三个数：共");
+        assertEquals(40, eo.get("loaded").getAsInt(), "MS8.3 三个数：成功");
+        assertEquals(2, eo.get("failed").getAsInt(), "MS8.3 三个数：失败");
         assertEquals(0, eo.get("pending").getAsInt());
         assertTrue(eo.get("partial").getAsBoolean());
+        assertEquals(2, eo.get("attempts").getAsInt(), "MS8.5 重试次数留在条目上");
+        assertEquals("2026-11-24T10:00:00", eo.get("lastFailedAt").getAsString(), "MS8.5 最近失败时间留在条目上");
         assertEquals("D:\\kb\\adhoc-1\\site-2\\index.md", eo.get("mdPath").getAsString(),
                 "产物路径透传（页面据此显示产物目录）");
         System.out.println("[SC2] 站点条目 detail JSON=" + eo);

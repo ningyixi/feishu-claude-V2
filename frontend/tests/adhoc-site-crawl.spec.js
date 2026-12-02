@@ -23,54 +23,46 @@ function detailWith(overrides) {
   }
 }
 
-// ===== 1) 新建表单总开关 =====
+// ===== 1) 新建表单（11-24-adhoc-manual-stages MS1）：创建 = 空任务，不再要求文档来源 =====
 
-test('新建表单：站点递归总开关写清作用范围，勾选随创建请求提交 siteCrawl:true（不勾选为 false）', async ({ page }) => {
+test('新建表单：只要任务名+实例即可创建（无文档来源输入），请求不带 docSources/siteCrawl（MS1/AC1）', async ({ page }) => {
   const writes = await mockProduct(page)
 
-  // 第一轮：不勾选 → siteCrawl:false（单页语义，AC2 的页面口径）
   await page.goto('/ad-hoc?view=create')
-  const cb = page.locator('[data-site-crawl]')
-  await expect(cb).toBeVisible()
-  await expect(cb).not.toBeChecked()
-  await expect(page.locator('label', { has: cb })).toContainText('URL 按同站点递归抓取（BFS，≤200 页）')
-  // 作用范围必须写清：作用于全部 URL 行，别让人以为只勾了某一行；本地文件不受影响
-  const createCard = page.locator('.card', { has: cb })
-  await expect(createCard).toContainText('全部 URL 行')
-  await expect(createCard).toContainText('本地文件 / PDF / 笔记不受影响')
+  // 创建表单不再有文档来源输入与站点开关——文档不是创建的前置条件
+  const form = page.locator('.card', { has: page.locator('[data-create-submit]') })
+  await expect(form.locator('textarea')).toHaveCount(0)
+  await expect(page.locator('[data-site-crawl]')).toHaveCount(0)
+  await expect(form).toContainText('创建后任务是草稿')
+  await expect(form).toContainText('不抓任何页、不解析、不编译 Wiki')
 
-  await page.locator('textarea').fill('http://127.0.0.1:9/docs/start')
+  // 只选实例（任务名留空自动生成）→ 创建按钮可用
   await page.selectOption('select', '2')   // 1 号实例在 fixtures 里被员工独占（禁用项）
-  await page.locator('button', { hasText: '创建并启动' }).click()
+  await page.locator('[data-create-submit]').click()
   await page.waitForTimeout(600)
-  let create = writes.find(w => w.path === '/api/ad-hoc-tasks' && w.method === 'POST')
+  const create = writes.find(w => w.path === '/api/ad-hoc-tasks' && w.method === 'POST')
   expect(create, '创建请求应已发出').toBeTruthy()
-  expect(JSON.parse(create.body).siteCrawl, '不勾选 → siteCrawl:false').toBe(false)
-
-  // 第二轮：勾选 → siteCrawl:true
-  await page.goto('/ad-hoc?view=create')
-  await page.locator('[data-site-crawl]').check()
-  await page.locator('textarea').fill('http://127.0.0.1:9/docs/start')
-  await page.selectOption('select', '2')
-  await page.locator('button', { hasText: '创建并启动' }).click()
-  await page.waitForTimeout(600)
-  const siteCreates = writes.filter(w => w.path === '/api/ad-hoc-tasks' && w.method === 'POST')
-  expect(siteCreates.length).toBe(2)
-  const body = JSON.parse(siteCreates[1].body)
-  expect(body.siteCrawl, '勾选 → siteCrawl:true').toBe(true)
-  expect(body.docSources).toContain('http://127.0.0.1:9/docs/start')
-  console.log('[SC1-新建] 第二次创建请求体 =', siteCreates[1].body)
+  const body = JSON.parse(create.body)
+  expect(body.instanceId).toBe(2)
+  expect(body.docSources, '创建请求不再携带文档来源').toBeUndefined()
+  expect(body.siteCrawl, '站点开关不属于创建（挪到执行时）').toBeUndefined()
+  console.log('[MS1-新建] 创建请求体 =', create.body)
 })
 
-// ===== 2) 「📎 继续补充材料」面板同一开关 =====
+// ===== 2) 追加只登记 + BFS 整站递归的选择挪到「解析 / 抓取所选材料」（MS2/MS3） =====
 
-test('追加面板：勾选后 append-sources 请求带 siteCrawl:true，未填 URL 时不携带', async ({ page }) => {
+test('追加面板只登记（无站点开关）；整站递归在材料清单点解析时才选（MS2/MS3）', async ({ page }) => {
   const writes = await mockProduct(page)
   await page.route('**/api/**', async route => {
-    const p = new URL(route.request().url()).pathname
+    const req = route.request()
+    if (req.method() !== 'GET') return route.fallback()   // 写请求落 mockProduct → writes
+    const p = new URL(req.url()).pathname
     if (p === '/api/ad-hoc-tasks') return route.fulfill({ json: [taskRow] })
-    if (p === '/api/ad-hoc-tasks/2') return route.fulfill({ json: detailWith({}) })
+    if (p === '/api/ad-hoc-tasks/2') return route.fulfill({ json: detailWith({ siteCrawl: false }) })
     if (p === '/api/ad-hoc-tasks/2/chat') return route.fulfill({ json: [] })
+    if (p === '/api/supplier-kb/adhoc-2/entries') return route.fulfill({ json: [
+      { id: 21, kbCode: 'adhoc-2', title: '新登记的文档', type: 'url', source: 'http://127.0.0.1:9/docs/api-v2', status: 'STAGED', contextStage: 'all', metaJson: '{}' },
+    ] })
     if (p.startsWith('/api/supplier-kb/')) return route.fulfill({ json: [] })
     return route.fallback()
   })
@@ -78,21 +70,33 @@ test('追加面板：勾选后 append-sources 请求带 siteCrawl:true，未填 
   await page.goto('/ad-hoc?task=2')
   const panel = page.locator('[data-append-sources]')
   await expect(panel).toBeVisible()
-  const cb = page.locator('[data-append-site-crawl]')
-  await expect(cb).toBeVisible()
-  await expect(panel).toContainText('URL 按同站点递归抓取（BFS，≤200 页）')
-  await expect(panel).toContainText('全部 URL 行')
+  // 追加面板不再有站点开关——加一个 URL ≠ 要爬全站（选择挪到执行时）
+  await expect(page.locator('[data-append-site-crawl]')).toHaveCount(0)
+  await expect(panel).toContainText('添加只登记，不抓取、不解析、不编译')
 
   await page.locator('[data-append-docs]').fill('http://127.0.0.1:9/docs/api-v2')
-  await cb.check()
   await page.locator('[data-append-submit]').click()
   await page.waitForTimeout(600)
   const req = writes.find(w => w.path === '/api/ad-hoc-tasks/2/append-sources')
   expect(req, '追加请求应已发出').toBeTruthy()
   const body = JSON.parse(req.body)
-  expect(body.siteCrawl).toBe(true)
+  expect(body.siteCrawl, '追加请求不再携带 siteCrawl').toBeUndefined()
   expect(body.docSources).toContain('http://127.0.0.1:9/docs/api-v2')
-  console.log('[SC1-追加] 请求体 =', req.body)
+
+  // 材料清单工具栏：BFS 整站递归在**执行时**选；勾选后点解析 → parse-materials 带 site:true
+  const toolbar = page.locator('[data-parse-toolbar]')
+  await expect(toolbar).toBeVisible()
+  await expect(toolbar).toContainText('URL 整站递归抓取（BFS，≤200 页）')
+  await toolbar.locator('[data-parse-site-crawl]').check()
+  await toolbar.locator('[data-parse-selected]').click()
+  await page.waitForTimeout(600)
+  const parse = writes.find(w => w.path === '/api/ad-hoc-tasks/2/parse-materials')
+  expect(parse, '解析请求应已发出').toBeTruthy()
+  const pbody = JSON.parse(parse.body)
+  expect(pbody.site, '执行时勾选 → site:true（BFS 整站递归）').toBe(true)
+  // 添加动作本身零解析：parse-materials 之前没有任何 reparse/cancel 调用
+  expect(writes.filter(w => w.path.includes('/reparse')).length, '添加不触发任何 reparse').toBe(0)
+  console.log('[MS3-执行时BFS] parse-materials 请求体 =', parse.body)
 })
 
 // ===== 3) 站点条目行：进度 / 取消 / 完成总页数与产物目录 / 失败页前 3 条原因 =====

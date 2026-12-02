@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
@@ -119,8 +120,20 @@ class AdHocServiceTest {
             inst.setAuthorizedOpenId("ou_testuser0001");
             when(instanceRepo.findById(5L)).thenReturn(Optional.of(inst));
 
-            // 知识库：add 建条目（url/pdf/html=RAW 待解析，md 入库即 DONE）；reparse 按 reparseResult 转态
+            // 知识库：stage=手动模式登记（STAGED，零解析零抓取）；add 只服务 legacy INGEST 重跑；
+            // reparse 按 reparseResult 转态
             when(kb.list(anyString())).thenAnswer(inv -> List.copyOf(kbEntries));
+            when(kb.stage(anyString(), anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
+                SupplierKbEntry e = new SupplierKbEntry();
+                e.setId((long) (kbEntries.size() + 1));
+                e.setKbCode(inv.getArgument(0));
+                e.setType(inv.getArgument(1));
+                e.setSource(inv.getArgument(2));
+                e.setTitle("条目-" + inv.getArgument(2));
+                e.setStatus("STAGED");
+                kbEntries.add(e);
+                return e;
+            });
             when(kb.add(anyString(), anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
                 SupplierKbEntry e = new SupplierKbEntry();
                 e.setId((long) (kbEntries.size() + 1));
@@ -194,12 +207,11 @@ class AdHocServiceTest {
         }
     }
 
-    // ===== a) 创建 + 两段顺序推进（AC2：全自动到 READY，无第三段） =====
+    // ===== a) 创建（MS1：创建 = 空任务，DRAFT，零启动） =====
 
     @Test
     void createNormalizesSourcesAndAssignsExclusiveKbCode(@TempDir java.nio.file.Path dir) throws Exception {
         var h = new Harness();
-        h.service.starter = (name, r) -> { };   // 本测只看创建产物，不跑流水线
         java.nio.file.Path pdf = dir.resolve("a.pdf");
         java.nio.file.Files.writeString(pdf, "x");   // 本地路径预检要求文件真实存在
 
@@ -208,15 +220,17 @@ class AdHocServiceTest {
         assertEquals("改字段", t.getName());
         assertEquals("adhoc-1", t.getKbCode(), "kbCode = 专属命名空间 adhoc-<id>");
         assertEquals("https://docs.acme.com/api\n" + pdf, t.getDocSources(), "去空行/去首尾空白/去重，保持顺序");
-        assertEquals("INGEST", t.getStatus());
+        assertEquals("DRAFT", t.getStatus(), "MS1：创建后任务态 DRAFT，不启动任何阶段");
         assertEquals("EMPTY", t.getWikiStatus());
         assertEquals("", t.getError());
+        // 兼容通道：给了 docSources → 逐条登记为 STAGED（只登记，不解析不编译）
+        assertEquals(List.of("STAGED", "STAGED"), h.kbEntries.stream().map(SupplierKbEntry::getStatus).toList());
+        assertEquals(0, h.builds.get());
     }
 
     @Test
     void createRejectsMissingFilesAndUnknownSourceTypes(@TempDir java.nio.file.Path dir) {
         var h = new Harness();
-        h.service.starter = (name, r) -> { };
         var missing = assertThrows(IllegalArgumentException.class,
                 () -> h.service.create("t", 5L, dir.resolve("不存在.pdf").toString()));
         assertTrue(missing.getMessage().contains("文件不存在"), missing.getMessage());
@@ -227,34 +241,47 @@ class AdHocServiceTest {
         var missingOffice = assertThrows(IllegalArgumentException.class,
                 () -> h.service.create("t", 5L, "D:\\docs\\a.docx"));
         assertTrue(missingOffice.getMessage().contains("文件不存在"), missingOffice.getMessage());
-        assertThrows(IllegalArgumentException.class, () -> h.service.create("t", 5L, "   \n "));
+    }
+
+    /** AC1（服务层）：不填文档也能创建——空任务 DRAFT，零登记、零抓取、零解析、零编译 */
+    @Test
+    void createWithoutAnyDocumentYieldsEmptyDraftTask() {
+        var h = new Harness();
+
+        var t = h.service.create("空手建的任务", 5L, "   \n ");
+
+        assertEquals("DRAFT", t.getStatus(), "AC1：创建后 status=DRAFT");
+        assertEquals("", t.getDocSources());
+        assertTrue(h.kbEntries.isEmpty(), "空任务不登记任何材料");
+        verify(h.kb, never()).stage(anyString(), anyString(), anyString(), nullable(String.class));
+        verify(h.kb, never()).add(anyString(), anyString(), anyString(), nullable(String.class));
+        verify(h.kb, never()).reparse(anyLong());
+        verify(h.wiki, never()).build(any(SupplierJob.class));
+        assertEquals(0, h.sleeps.get(), "没有任何等待循环被启动（零阶段推进）");
     }
 
     @Test
     void blankNameFallsBackToTimestampLabel() {
         var h = new Harness();
-        h.service.starter = (name, r) -> { };
         var t = h.service.create("  ", 5L, "https://docs.acme.com/api");
         assertTrue(t.getName().startsWith("临时需求-"), t.getName());
     }
 
+    /** AC2（服务层）：创建时带来源也只登记 STAGED——reparse/crawl/build 调用次数均为 0（原自动流水线断言的反面） */
     @Test
-    void createRunsIngestThenWikiToReadyWithoutManualSteps() {
+    void createWithSourcesOnlyStagesThemWithoutAnyParseOrBuild() {
         var h = new Harness();
 
-        // create 内联跑完整条流水线（AC2：建一个含单条 URL 来源的任务 → 自动推进 入库→Wiki READY）
-        h.service.create("改字段", 5L, "https://docs.acme.com/api");
+        var t = h.service.create("改字段", 5L, "https://docs.acme.com/api");
 
-        InOrder order = inOrder(h.kb, h.wiki);
-        order.verify(h.kb).add("adhoc-1", "url", "https://docs.acme.com/api", null);
-        order.verify(h.kb).reparse(1L);                        // url 入库为 RAW → 触发解析
-        order.verify(h.wiki).build(any(SupplierJob.class));    // 材料就绪后编译 Wiki
-        assertTrue(h.sleeps.get() > 0, "等待循环应经过轮询睡眠");
-
-        assertEquals("READY", h.task.getStatus());
-        assertEquals("READY", h.task.getWikiStatus());
-        assertEquals("", h.task.getError());
-        assertEquals(1, h.builds.get());
+        verify(h.kb).stage("adhoc-1", "url", "https://docs.acme.com/api", null);
+        verify(h.kb, never()).reparse(anyLong());
+        verify(h.kb, never()).setSiteMode(anyLong(), anyBoolean());
+        verify(h.wiki, never()).build(any(SupplierJob.class));
+        assertEquals(0, h.builds.get());
+        assertEquals("STAGED", h.kbEntries.get(0).getStatus());
+        assertEquals("DRAFT", t.getStatus(), "任务停在 DRAFT，等用户显式点解析/编译");
+        assertEquals("", t.getError());
     }
 
     @Test
@@ -581,8 +608,10 @@ class AdHocServiceTest {
 
     @Test
     void stageHintNamesTaskStageAndWikiState() {
-        assertEquals("入库解析中 · Wiki 尚未编译",
+        assertEquals("入库解析中（旧自动流水线遗留段） · Wiki 尚未编译",
                 AdHocService.stageHint("INGEST", AdHocService.WikiSnapshot.EMPTY));
+        assertEquals("草稿（手动模式：材料待解析 / Wiki 待编译） · Wiki 尚未编译",
+                AdHocService.stageHint("DRAFT", AdHocService.WikiSnapshot.EMPTY));
         assertEquals("编译 Wiki 中 · Wiki 正在编译（抽取中 2/5）", AdHocService.stageHint("WIKI",
                 new AdHocService.WikiSnapshot("BUILDING", null, 0, "", "抽取中 2/5", "", List.of())));
         assertEquals("对话待命 · Wiki 上次编译失败：未知原因", AdHocService.stageHint("READY",

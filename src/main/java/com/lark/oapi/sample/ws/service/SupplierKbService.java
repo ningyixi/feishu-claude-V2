@@ -172,6 +172,57 @@ public class SupplierKbService {
         return e;
     }
 
+    /**
+     * 手动阶段登记（11-24-adhoc-manual-stages MS2）：只把文档来源登记为 {@code STAGED}（未执行）条目，
+     * <b>零网络抓取、零解析、零编译</b>——解析/抓取是之后的显式动作（{@link #reparse}）。
+     * <ul>
+     *   <li>url：仅做本地 {@code DocParser.assertSafeUrl} SSRF 校验（红线保留，不发任何请求）；</li>
+     *   <li>本地文件（pdf/html/md/office）：仅做存在性检查——Office 损坏/加密、大小超限等失败
+     *       <b>延迟到解析时</b>以原始错误文本落在条目行上如实展示（MS8），不在登记时预检；</li>
+     *   <li>chat/note 不走本通道（内容即材料，用 {@link #appendText} 立即 DONE）。</li>
+     * </ul>
+     * 去重语义与 {@link #add} 一致（type+source）；显式登记同样清墓碑（KD4：删过又贴回来=想要它回来）。
+     */
+    public SupplierKbEntry stage(String kbCode, String type, String value, String title) {
+        if (kbCode == null || kbCode.isBlank()) throw new IllegalArgumentException("kbCode 不能为空");
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("内容不能为空");
+        type = type == null ? "url" : type.trim().toLowerCase();
+        if (!DocParser.PARSABLE_TYPES.contains(type)) {
+            throw new IllegalArgumentException("登记材料仅支持文档来源类型（url/pdf/html/md/docx/pptx/xlsx/doc）: " + type
+                    + "——聊天记录/笔记请走「继续补充材料」的文本通道");
+        }
+        if ("url".equals(type)) {
+            DocParser.assertSafeUrl(value.trim());   // 入库即拦 SSRF（本地校验，不发网络请求；解析/抓取时还会逐跳复核）
+        } else if (!Files.isRegularFile(Paths.get(value.trim()))) {
+            throw new IllegalArgumentException("文档来源文件不存在: " + value);
+        }
+        SupplierKbEntry e = new SupplierKbEntry();
+        e.setKbCode(kbCode.trim());
+        e.setType(type);
+        e.setTitle(title != null && !title.isBlank() ? title.trim() : deriveTitle(type, value));
+        e.setSource(value.trim());
+        e.setStatus("STAGED");   // 未执行：等待用户显式点「解析 / 抓取所选材料」
+        repo.save(e);
+        clearRemoved(e.getKbCode(), type, e.getSource());
+        log.info("[SupplierKb] 材料已登记（STAGED，未触发任何解析/抓取）: id={}, kb={}, type={}", e.getId(), kbCode, type);
+        return e;
+    }
+
+    /**
+     * 执行时选择抓取模式（11-24-adhoc-manual-stages MS3）：BFS 整站递归的决定从"添加时"挪到"点解析时"——
+     * 加一个 URL ≠ 要爬全站。仅 url 条目可设；site=false 时移除标记（回到单页语义）。
+     */
+    public void setSiteMode(Long id, boolean site) {
+        SupplierKbEntry e = require(id);
+        if (!"url".equals(e.getType())) throw new IllegalArgumentException("仅 URL 材料支持选择同站点递归抓取: " + id);
+        JsonObject m = parseMeta(e.getMetaJson());
+        if (site) m.addProperty("site", true);
+        else m.remove("site");
+        e.setMetaJson(m.toString());
+        repo.save(e);
+        log.info("[SupplierKb] 抓取模式已更新: id={}, 同站点递归={}", id, site);
+    }
+
     /** 同 kbCode+type+source 是否已有条目（追加入库的幂等判定，沿用既有 source 去重语义） */
     public boolean exists(String kbCode, String type, String source) {
         return repo.existsByKbCodeAndTypeAndSource(kbCode, type, source);
@@ -646,6 +697,14 @@ public class SupplierKbService {
                 if (r.rows() >= 0) { meta.addProperty("rows", r.rows()); meta.addProperty("cols", r.cols()); }
                 if (r.sheets() >= 0) meta.addProperty("sheets", r.sheets());
                 if (r.slides() >= 0) meta.addProperty("slides", r.slides());
+            } else if ("md".equals(e.getType())) {
+                // STAGED 登记的 md 文件在点「解析」时才读取落盘（11-24-adhoc-manual-stages MS2/MS3）；
+                // 产物格式与 add() 的 md 通道一致（同一来源两种入口不产生两种产物）
+                Path p = Paths.get(e.getSource());
+                if (!Files.isRegularFile(p)) throw new IOException("Markdown 文件不存在: " + e.getSource());
+                if (Files.size(p) > 10L * 1024 * 1024) throw new IOException("MD 超过 10MB 上限: " + Files.size(p));
+                String body = "> 来源MD文件: " + e.getSource() + "\n\n" + Files.readString(p, StandardCharsets.UTF_8);
+                md = DocParser.chunk(body.strip() + "\n");
             } else {
                 return;   // chat/note 不走机析
             }
@@ -656,11 +715,29 @@ public class SupplierKbService {
             e.setError("");
             log.info("[SupplierKb] 解析完成: id={}, {}, {}字", id, e.getType(), md.length());
         } catch (Exception ex) {
-            e.setStatus("FAILED");
             String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-            e.setError(msg.length() > 400 ? msg.substring(0, 400) : msg);
+            markEntryFailed(e, msg);
             log.warn("[SupplierKb] 解析失败: id={}, {}: {}", id, e.getType(), msg);
         }
+        repo.save(e);
+    }
+
+    /**
+     * 条目失败落库（11-24-adhoc-manual-stages MS8.5）：保留<b>原始错误文本</b>（截断到 400 字符，不压成
+     * "失败了"），并在 meta 里累计尝试次数与最近失败时间——重试仍失败时原因被更新而非清空，
+     * 用户能看到"从 404 变成超时"这类变化与重试历史。
+     */
+    private void markEntryFailed(SupplierKbEntry e, String message) {
+        e.setStatus("FAILED");
+        e.setError(truncErr(message));
+        JsonObject m = parseMeta(e.getMetaJson());
+        int attempts = 1;
+        try {
+            if (m.has("attempts") && m.get("attempts").isJsonPrimitive()) attempts = m.get("attempts").getAsInt() + 1;
+        } catch (RuntimeException ignore) { }
+        m.addProperty("attempts", attempts);
+        m.addProperty("lastFailedAt", LocalDateTime.now().toString());
+        e.setMetaJson(m.toString());
         repo.save(e);
     }
 
@@ -710,6 +787,15 @@ public class SupplierKbService {
         List<SupplierKbEntry> stalled = repo.findByStatusIn(List.of("PARSING", "PENDING"));
         if (stalled.isEmpty()) return;
         for (SupplierKbEntry e : stalled) {
+            // 临时需求专属命名空间（11-24-adhoc-manual-stages MS6）：重启**只收尾不推进**——
+            // 中断的解析/抓取落 FAILED 并写明需手动继续，绝不自动重跑（不许半夜自己爬起来抓页面），
+            // 也不留僵尸 PENDING/PARSING。工作台/接口建档条目保持既有续跑语义逐字不变。
+            if (e.getKbCode() != null && e.getKbCode().startsWith("adhoc-")) {
+                e.setStatus("FAILED");
+                e.setError("上次解析/抓取因服务重启中断——请手动「重试」继续");
+                repo.save(e);
+                continue;
+            }
             if (isSiteCrawl(e)) {
                 if ("PARSING".equals(e.getStatus())) {
                     e.setStatus("FAILED");
@@ -752,9 +838,7 @@ public class SupplierKbService {
                 switch (p.status) { case "loaded" -> loaded++; case "failed" -> failed++; default -> pending++; }
             }
             if (r.fatal != null) {
-                ent.setStatus("FAILED");
-                ent.setError(truncErr(r.fatal));
-                repo.save(ent);
+                markEntryFailed(ent, r.fatal);
                 persistPages(ent, r.pages);
                 log.warn("[SupplierKb] 站点导入终止: entry={}, {}", id, r.fatal);
                 return;
@@ -801,9 +885,7 @@ public class SupplierKbService {
             log.info("[SupplierKb] 站点导入完成: entry={}, 发现{}页 载入{} 失败{} 部分={}", id, r.pages.size(), loaded, failed, r.partial);
         } catch (Exception ex) {
             cancelledCrawls.remove(id);
-            ent.setStatus("FAILED");
-            ent.setError(truncErr("抓取异常: " + ex.getMessage()));
-            repo.save(ent);
+            markEntryFailed(ent, "抓取异常: " + ex.getMessage());
             log.error("[SupplierKb] 站点导入异常: entry={}", id, ex);
         }
     }

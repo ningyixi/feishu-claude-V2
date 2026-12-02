@@ -67,7 +67,7 @@ test('临时需求知识库：每条文档都有「×」，无补充表单/阶�
   // canReparse=true：重解析/产物校正保留
   await expect(panel.locator('button', { hasText: '🔄 重解析' })).toHaveCount(2)
   await expect(panel.locator('button', { hasText: '👁 产物/校正' })).toHaveCount(2)
-  await expect(panel).toContainText('本任务材料：可删除 / 重解析')
+  await expect(panel).toContainText('本任务材料：添加只登记')
 })
 
 // ===== 2) KD2：普通条目 popconfirm / 站点条目 dialog，文案说清后果 =====
@@ -81,7 +81,7 @@ test('普通条目删除：popconfirm 含「当前 Wiki 版本仍含该内容，
   await expect(pop).toBeVisible()
   await expect(pop).toContainText('删除「取消政策单页」')
   await expect(pop).toContainText('解析产物（.md 文件）')
-  await expect(pop).toContainText('当前 Wiki 版本仍含该内容，需重编译才生效')
+  await expect(pop).toContainText('当前 Wiki 版本仍含该内容，需重新点「编译 LLM Wiki」才生效')
   await pop.locator('.btn-danger', { hasText: '删除条目' }).click()
   await page.waitForTimeout(500)
   const del = writes.find(w => w.path === '/api/supplier-kb/entries/202' && w.method === 'DELETE')
@@ -99,7 +99,7 @@ test('站点条目删除：确认框是 dialog 且写清 site-<id>/ 目录与 20
   await expect(page.locator('.popconfirm-box')).toHaveCount(0)   // 站点条目必须是 dialog，不是 popconfirm
   await expect(box).toContainText('site-201/')
   await expect(box).toContainText('200 页')
-  await expect(box).toContainText('当前 Wiki 版本仍含该内容，需重编译才生效')
+  await expect(box).toContainText('当前 Wiki 版本仍含该内容，需重新点「编译 LLM Wiki」才生效')
   await box.locator('button', { hasText: '取消' }).click()
   await page.waitForTimeout(300)
   expect(writes.find(w => w.path === '/api/supplier-kb/entries/201'), '取消后不得发出删除请求').toBeFalsy()

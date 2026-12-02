@@ -122,7 +122,7 @@ class AdHocKbDeleteTest {
             when(kb.exists(anyString(), anyString(), anyString())).thenAnswer(inv -> kbEntries.stream()
                     .anyMatch(e -> e.getType().equals(inv.getArgument(1, String.class))
                             && e.getSource().equals(inv.getArgument(2, String.class))));
-            // add：新建条目 + 清墓碑（KD4：显式重新入库 → 允许入库并清除删除墓碑）
+            // add：新建条目 + 清墓碑（KD4：显式重新入库 → 允许入库并清除删除墓碑）——只服务 legacy INGEST 重跑
             when(kb.add(anyString(), anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
                 String type = inv.getArgument(1), value = inv.getArgument(2);
                 tombstones.remove(type + "|" + value.trim());
@@ -133,6 +133,21 @@ class AdHocKbDeleteTest {
                 e.setSource(value.trim());
                 e.setTitle("条目-" + value);
                 e.setStatus("RAW");
+                e.setCreatedAt(LocalDateTime.now());
+                kbEntries.add(e);
+                return e;
+            });
+            // stage（11-24 手动模式 MS2）：追加文档来源 = 只登记 STAGED + 清墓碑（KD4 语义与 add 一致）
+            when(kb.stage(anyString(), anyString(), anyString(), nullable(String.class))).thenAnswer(inv -> {
+                String type = inv.getArgument(1), value = inv.getArgument(2);
+                tombstones.remove(type + "|" + value.trim());
+                SupplierKbEntry e = new SupplierKbEntry();
+                e.setId(nextEntryId.incrementAndGet());
+                e.setKbCode(inv.getArgument(0));
+                e.setType(type);
+                e.setSource(value.trim());
+                e.setTitle("条目-" + value);
+                e.setStatus("STAGED");
                 e.setCreatedAt(LocalDateTime.now());
                 kbEntries.add(e);
                 return e;

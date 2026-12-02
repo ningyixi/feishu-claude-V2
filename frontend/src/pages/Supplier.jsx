@@ -891,6 +891,8 @@ const KB_TYPES = {
 // 与后端 DocParser.PARSABLE_TYPES 对齐：支持「解析/重解析」按钮的类型
 const KB_PARSABLE = ['url', 'pdf', 'html', 'md', 'docx', 'pptx', 'xlsx', 'doc']
 const KB_STATUS = {
+  // STAGED（11-24-adhoc-manual-stages MS2）：临时需求"添加只登记"的未执行态；工作台/接口建档不产生该状态
+  STAGED: { label: '未执行', color: '#6b7280' },
   RAW: { label: '未解析', color: '#6b7280' },
   PENDING: { label: '排队解析', color: '#6b7280' },
   PARSING: { label: '解析中', color: '#3b82f6' },
@@ -907,13 +909,19 @@ const KB_STATUS = {
  * @param deleteNotice 追加到删除二次确认末尾的后果说明（KD2：临时需求传"需重编译才生效"文案；缺省=工作台原文逐字不变）
  * @param panelHint    覆盖标题右侧说明文字（缺省=按是否纯只读视图给出既有两种文案）
  * @param onChanged    条目增删/校正成功后的回调（临时需求用它立刻重拉详情，刷新"待重编译"横幅）
+ * @param adhocTaskId  临时需求手动模式（11-24-adhoc-manual-stages MS3/MS8；null=工作台/接口建档，行为逐字不变）：
+ *                     行首勾选框 + 工具栏「解析 / 抓取所选材料」（BFS 整站递归的选择在这里、即执行时）+
+ *                     失败原因原文整段铺在行上（抓取失败/解析失败分开标注）+ 每条失败行「重试」只重跑这一条
+ *                     （站点条目重试前如实确认"将重抓整站"）——全部打到 /api/ad-hoc-tasks/{id}/parse-materials。
+ * @param siteDefault  手动模式下「URL 整站递归」勾选的默认值（任务行 site_crawl = 创建时选的默认，执行时可改）
  */
-export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete, canReparse, canStage, deleteNotice = '', panelHint, onChanged }) {
+export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete, canReparse, canStage, deleteNotice = '', panelHint, onChanged, adhocTaskId = null, siteDefault = false }) {
   const allowAdd = canAdd ?? !readOnly
   const allowDelete = canDelete ?? !readOnly
   const allowReparse = canReparse ?? !readOnly
   const allowStage = canStage ?? !readOnly
   const readOnlyView = !allowAdd && !allowDelete && !allowReparse && !allowStage
+  const adhocMode = adhocTaskId != null
   const confirmAction = useConfirm()
   const [shared, setShared] = useState(true)
   useEffect(() => { if (!allowDelete) return; let alive = true; fetch('/api/supplier-jobs').then(r => r.ok ? r.json() : []).then(rows => { if (alive && Array.isArray(rows)) setShared(rows.filter(job => job.supplierCode === kbCode || job.kbCode === kbCode).length > 1) }).catch(() => {}); return () => { alive = false } }, [kbCode, allowDelete])
@@ -926,11 +934,19 @@ export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete
   const [pagesModal, setPagesModal] = useState(null) // 打开页面清单的 entry
   const [pview, setPview] = useState(null)           // 单页正文预览 {title, content}
   const [view, setView] = useState(null)   // {id, title, content, editing}
+  // ===== 临时需求手动模式状态（adhocMode=false 时全部闲置，工作台行为逐字不变） =====
+  const [sel, setSel] = useState([])                 // 勾选的条目 id（多选/全选）
+  const [siteMode, setSiteMode] = useState(siteDefault)  // 执行时决定：URL 单页 or 同站点 BFS 递归
+  const [parsing, setParsing] = useState(false)      // 解析请求在途
+  useEffect(() => { setSiteMode(siteDefault) }, [siteDefault])
 
   const kbMeta = (e) => { try { return JSON.parse(e.metaJson || '{}') } catch { return {} } }
+  const selectable = (e) => adhocMode && KB_PARSABLE.includes(e.type) && !['PENDING', 'PARSING'].includes(e.status)
+  const selectableIds = entries.filter(selectable).map(e => e.id)
+  const allSelected = selectableIds.length > 0 && selectableIds.every(id => sel.includes(id))
 
   const load = () => fetch(`/api/supplier-kb/${encodeURIComponent(kbCode || '')}/entries`)
-    .then(r => r.ok ? r.json() : []).then(setEntries).catch(() => {})
+    .then(r => r.ok ? r.json() : []).then(rows => { setEntries(rows); setSel(prev => prev.filter(id => rows.some(e => e.id === id))) }).catch(() => {})
   const busy = entries.some(e => e.status === 'PARSING' || e.status === 'PENDING')
   useEffect(() => {
     if (!kbCode) return
@@ -938,6 +954,44 @@ export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete
     const t = setInterval(load, busy ? 2000 : 5000)   // 抓取/解析进行中加密轮询，进度 2s 内可见
     return () => clearInterval(t)
   }, [kbCode, busy])
+
+  /** 手动模式：把「解析 / 抓取所选材料」打到 adhoc 出口（绝不直连旧 reparse——那条路不带站点模式选择/跳过账恢复） */
+  async function parseSelected() {
+    if (parsing) return
+    setParsing(true)
+    try {
+      const res = await fetch(`/api/ad-hoc-tasks/${adhocTaskId}/parse-materials`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sel.length > 0 ? { entryIds: sel, site: siteMode } : { site: siteMode }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) return showToast(d.error || '解析触发失败', 'error')
+      const n = (d.started || []).length
+      const skipped = (d.skipped || []).length
+      showToast(`已触发 ${n} 条材料的解析/抓取${skipped ? `（跳过 ${skipped} 条：进行中或无需解析）` : ''}——完成后点「编译 LLM Wiki」`, 'success')
+      setSel([])
+      load(); onChanged?.()
+    } finally { setParsing(false) }
+  }
+
+  /** 手动模式单条动作：STAGED=「解析」（带工具栏站点选择）；FAILED=「重试」只重跑这一条（保持条目已存模式）。
+   *  站点条目重试前如实确认：重解析将重抓整站（≤200 页），不是只抓失败页（MS8.3 不许假装增量）。 */
+  async function parseOne(e) {
+    const isSite = kbMeta(e).site
+    if (e.status === 'FAILED' && isSite) {
+      if (!await confirmAction({ kind: 'dialog', title: '重试站点抓取？', body: `「${e.title || e.source}」将**重抓整站**（同站点 BFS，≤200 页），不是只重试失败页——已抓成功的页面也会重新抓取。确认继续？`, confirmLabel: '重抓整站' })) return
+    }
+    const body = e.status === 'FAILED'
+      ? { entryIds: [e.id] }                      // 重试：不传 site，保持条目上已存的模式（不静默改语义）
+      : { entryIds: [e.id], site: siteMode }      // 首次解析：执行时选择单页/整站
+    const res = await fetch(`/api/ad-hoc-tasks/${adhocTaskId}/parse-materials`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    const d = await res.json().catch(() => ({}))
+    if (!res.ok) return showToast(d.error || '操作失败', 'error')
+    showToast(e.status === 'FAILED' ? '已重新触发这一条（其他材料与 Wiki 编译不受影响）' : '已触发解析/抓取', 'success')
+    load(); onChanged?.()
+  }
 
   async function add() {
     if (!value.trim()) return showToast('内容不能为空', 'error')
@@ -1004,6 +1058,30 @@ export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete
         <span style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>{kbCode}</span>
       </div>
 
+      {/* 临时需求手动模式工具栏（MS3）：勾选材料 →「解析 / 抓取所选材料」；BFS 整站递归在这里选（执行时），
+          因为"加一个 URL ≠ 要爬全站"。工作台/接口建档（adhocMode=false）完全不渲染这一段。 */}
+      {adhocMode && allowReparse && (
+        <div data-parse-toolbar style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, padding: '8px 12px', border: '1px solid rgba(37,99,235,.25)', background: 'rgba(37,99,235,.04)', borderRadius: 8, flexWrap: 'wrap' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+            <input type="checkbox" data-select-all checked={allSelected} disabled={selectableIds.length === 0}
+              onChange={ev => setSel(ev.target.checked ? selectableIds : [])} />
+            全选（{sel.length}/{selectableIds.length}）
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}
+            data-tooltip="勾选后本次解析对选中的 URL 材料按同站点 BFS 递归抓取：严格同源 + 入口第一级路径（如 /docs/），最多发现 200 页；发现第 201 页整体报错终止，不把前 200 页冒充完整成功。不勾选 = 每个 URL 只抓单页。本地文件 / PDF 不受影响。" tabIndex={0}>
+            <input type="checkbox" data-parse-site-crawl checked={siteMode} onChange={ev => setSiteMode(ev.target.checked)} />
+            URL 整站递归抓取（BFS，≤200 页）
+          </label>
+          <button className="btn btn-primary" data-parse-selected style={{ fontSize: 12.5, padding: '5px 16px' }}
+            disabled={parsing || selectableIds.length === 0} onClick={parseSelected}>
+            {parsing ? '触发中…' : `🔍 解析 / 抓取${sel.length > 0 ? `所选（${sel.length}）` : '全部未执行+失败'}`}
+          </button>
+          <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+            添加只登记（未执行）；解析/抓取与编译 Wiki 都由你点击触发。不勾选任何行 = 默认解析全部「未执行 + 失败」材料。
+          </span>
+        </div>
+      )}
+
       {/* 补充表单（canAdd=false 时隐藏：临时需求走专用「继续补充材料」面板，不出现两套添加入口） */}
       {allowAdd && (
       <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
@@ -1033,11 +1111,20 @@ export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete
       <div style={{ marginTop: 12, maxHeight: 340, overflowY: listOpen ? 'auto' : 'hidden', display: listOpen ? 'block' : 'none' }}>
         {entries.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '8px 0' }}>（知识库还是空的 — 上方随时补充；创建时录入的旧文档已自动并入）</div>}
         {entries.map(e => {
-          const st = KB_STATUS[e.status] || { label: e.status, color: '#6b7280' }
+          // MS8.1：手动模式下失败要分开标注——URL 材料（单页抓取/站点爬取）=「抓取失败」，本地文件=「解析失败」
+          const st = (adhocMode && e.status === 'FAILED')
+            ? { label: e.type === 'url' ? '抓取失败' : '解析失败', color: '#dc2626' }
+            : (KB_STATUS[e.status] || { label: e.status, color: '#6b7280' })
           const m = kbMeta(e)
           const isSite = e.type === 'url' && m.site
           return (
             <div key={e.id} className="anim-in" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderTop: '1px solid var(--border,#eee)', flexWrap: 'wrap' }}>
+              {adhocMode && (
+                <input type="checkbox" data-row-select aria-label={`选择材料 ${e.title || e.source || e.id}`}
+                  checked={sel.includes(e.id)} disabled={!selectable(e)}
+                  style={{ flexShrink: 0 }}
+                  onChange={ev => setSel(prev => ev.target.checked ? [...prev, e.id] : prev.filter(id => id !== e.id))} />
+              )}
               <span style={{ fontSize: 14 }}>{KB_TYPES[e.type]?.icon || '•'}</span>
               <span style={{ fontSize: 12.5, fontWeight: 600, maxWidth: 320, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} data-tooltip={e.title} tabIndex={0}>{e.title || '(未命名)'}</span>
               <span style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} data-tooltip={e.source} tabIndex={0}>{e.source}</span>
@@ -1055,7 +1142,9 @@ export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete
               {m.truncated && <span className="hook-badge" style={{ color: '#b45309', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }} data-tooltip={`产物超出上下文预算已截断${m.rows != null ? `（共 ${m.rows} 行 ${m.cols} 列）` : ''}，完整数据见来源文件`} tabIndex={0}>✂️ 已截断{m.rows != null ? ` ${m.rows}行×${m.cols}列` : ''}</span>}
               {m.tablesLost && <span className="hook-badge" style={{ color: '#b45309', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }} data-tooltip="Word97 表格结构无法还原，已降级为线性文本" tabIndex={0}>⚠️ 表格降级</span>}
               {m.mislabeledExtension && <span className="hook-badge" style={{ color: '#6b7280', background: 'rgba(107,114,128,.1)', borderColor: 'rgba(107,114,128,.35)' }} data-tooltip="扩展名与真实格式不符，已按真实字节解析" tabIndex={0}>🔀 扩展名不符</span>}
-              {e.status === 'FAILED' && <span style={{ fontSize: 11, color: 'var(--error)' }} data-tooltip={e.error} tabIndex={0}>{String(e.error || '').slice(0, 40)}</span>}
+              {/* 失败原因：手动模式**原文整段铺在行上**（不必悬停/点开，MS8.1）+ 重试历史（MS8.5）；
+                  工作台保持既有 40 字截断+tooltip（行为逐字不变） */}
+              {e.status === 'FAILED' && !adhocMode && <span style={{ fontSize: 11, color: 'var(--error)' }} data-tooltip={e.error} tabIndex={0}>{String(e.error || '').slice(0, 40)}</span>}
               {allowStage && (
               <select aria-label="材料使用阶段" className="form-input" style={{ width: 130, fontSize: 11 }} value={e.contextStage || 'all'} onChange={ev => changeStage(e.id, ev.target.value)}>
                 <option value="all">通用 · 每次交付</option><option value="analysis">文档分析</option><option value="probe">接口实测</option><option value="codegen">代码开发</option><option value="archive">仅留档</option>
@@ -1063,22 +1152,37 @@ export function KbPanel({ kbCode, showToast, readOnly = false, canAdd, canDelete
               )}
               <div style={{ flex: 1 }} />
               {e.status === 'DONE' && <button className="btn" style={{ fontSize: 11, padding: '2px 10px' }} onClick={() => openMd(e)}>{allowReparse ? '👁 产物/校正' : '👁 查看'}</button>}
-              {isSite && e.status !== 'RAW' && (
+              {isSite && e.status !== 'RAW' && e.status !== 'STAGED' && (
                 <button className="btn" style={{ fontSize: 11, padding: '2px 10px' }} onClick={() => setPagesModal(e)}>📑 页面</button>
               )}
               {allowReparse && isSite && e.status === 'PARSING' && (
                 <button className="btn" style={{ fontSize: 11, padding: '2px 10px', color: 'var(--error)' }}
                   onClick={async () => { await fetch(`/api/supplier-kb/entries/${e.id}/cancel`, { method: 'POST' }); showToast('已请求取消，当前页完成后停止', 'success') }}>✋ 取消</button>
               )}
-              {allowReparse && KB_PARSABLE.includes(e.type) && e.status === 'RAW' && (
-                <button className="btn btn-primary" style={{ fontSize: 11, padding: '2px 10px' }} onClick={() => reparse(e)}>🔨 解析</button>
+              {allowReparse && KB_PARSABLE.includes(e.type) && (e.status === 'RAW' || (adhocMode && e.status === 'STAGED')) && (
+                <button className="btn btn-primary" style={{ fontSize: 11, padding: '2px 10px' }} onClick={() => adhocMode ? parseOne(e) : reparse(e)}>🔨 解析</button>
               )}
-              {allowReparse && KB_PARSABLE.includes(e.type) && (e.status === 'DONE' || e.status === 'FAILED') && (
+              {/* MS8.2：手动模式每条失败行一个「重试」——只重跑这一条（打 adhoc parse-materials 单条出口），
+                  不重跑整个任务、不连带重编译 Wiki；工作台保持既有「重解析」直连语义 */}
+              {allowReparse && KB_PARSABLE.includes(e.type) && e.status === 'FAILED' && adhocMode && (
+                <button className="btn btn-primary" data-row-retry style={{ fontSize: 11, padding: '2px 10px' }} onClick={() => parseOne(e)}>🔄 重试</button>
+              )}
+              {allowReparse && KB_PARSABLE.includes(e.type) && (e.status === 'DONE' || (e.status === 'FAILED' && !adhocMode)) && (
                 <button className="btn" style={{ fontSize: 11, padding: '2px 10px' }} onClick={() => reparse(e)}>🔄 重解析</button>
               )}
               {allowDelete && (
               <button className="btn" style={{ fontSize: 11, padding: '2px 8px', color: 'var(--error)', borderColor: 'rgba(220,38,38,.35)' }}
                 data-tooltip="删除该条目" onClick={() => removeEntry(e)} aria-label="删除该条目">✕</button>
+              )}
+              {e.status === 'FAILED' && adhocMode && (
+                <div data-error-text style={{ flexBasis: '100%', fontSize: 11.5, color: 'var(--error)', wordBreak: 'break-all', whiteSpace: 'pre-wrap', padding: '4px 2px 0 24px' }}>
+                  {e.error || '(无原因文本)'}
+                  {m.attempts > 1 && (
+                    <span style={{ color: 'var(--text-dim)' }}>
+                      　（第 {m.attempts} 次尝试失败{m.lastFailedAt ? ` · 最近失败 ${String(m.lastFailedAt).replace('T', ' ').substring(0, 16)}` : ''}）
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           )

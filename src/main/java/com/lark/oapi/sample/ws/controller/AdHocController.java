@@ -38,10 +38,11 @@ public class AdHocController {
     }
 
     /**
-     * 创建任务并立即启动两段流水线（入库解析 → 编译 Wiki → READY 对话待命）。
-     * body: {name?, instanceId, docSources: "多行来源原文", siteCrawl?: bool}
-     * siteCrawl=true（11-24-adhoc-site-crawl SC1）：本次提交的全部 URL 行按同站点 BFS 递归抓取入库
-     * （≤200 页，发现第 201 页整体报错不冒充完整）；本地文件/PDF/笔记行不受影响。缺省 false=单页语义。
+     * 创建任务（11-24-adhoc-manual-stages MS1：<b>创建 = 空任务</b>，不启动任何阶段）。
+     * body: {name?, instanceId, docSources?: "多行来源原文", siteCrawl?: bool}
+     * docSources 兼容保留：给了就逐条登记为 STAGED（只登记，零抓取/零解析/零编译），不给就是空任务——
+     * 创建后 status=DRAFT，材料解析走 /parse-materials，Wiki 编译走 /build-wiki，全部由用户显式触发。
+     * siteCrawl = 「URL 按同站点递归抓取」的任务级默认值（执行时可在解析动作里覆盖），缺省 false。
      */
     @PostMapping(value = "/api/ad-hoc-tasks", produces = "application/json;charset=UTF-8")
     public ResponseEntity<String> create(@RequestBody String rawBody, jakarta.servlet.http.HttpServletRequest req) {
@@ -119,10 +120,11 @@ public class AdHocController {
     }
 
     /**
-     * 追加材料（11-23-adhoc-append-sources S1/S2/S3）：文档来源（多行）/ 聊天记录 / 笔记双框任意组合。
-     * body: {docSources?, chat?, chatTitle?, noteTitle?, noteSummary?, noteRaw?, siteCrawl?}
-     * 有新条目即自动重新排队流水线（等新来源解析完成 → 强制重编译 Wiki）；全部命中去重则不排队（AC6）。
-     * siteCrawl=true（11-24-adhoc-site-crawl SC1）：本次追加的全部 URL 行按同站点 BFS 递归抓取入库。
+     * 追加材料（11-23-adhoc-append-sources S1/S2 → 11-24-adhoc-manual-stages MS2 改为"只登记"）：
+     * 文档来源（多行）/ 聊天记录 / 笔记双框任意组合。
+     * body: {docSources?, chat?, chatTitle?, noteTitle?, noteSummary?, noteRaw?}
+     * 文档来源只登记为 STAGED（零抓取/零解析/零编译）；<b>不再自动排队重编译</b>（wikiRebuildQueued 恒 false），
+     * 解析与编译分别走 /parse-materials 与 /build-wiki。去重语义不变（AC6：连点不产生重复条目）。
      * S4 闸门：与创建同口径——创建者权限 + 绑定实例独占校验（admin 不能占用员工独占实例）。
      */
     @PostMapping(value = "/api/ad-hoc-tasks/{id}/append-sources", produces = "application/json;charset=UTF-8")
@@ -142,8 +144,7 @@ public class AdHocController {
             }
             JsonObject out = adHocTasks.appendSources(id,
                     strOrNull(body, "docSources"), strOrNull(body, "chat"), strOrNull(body, "chatTitle"),
-                    strOrNull(body, "noteTitle"), strOrNull(body, "noteSummary"), strOrNull(body, "noteRaw"),
-                    bool(body, "siteCrawl"));
+                    strOrNull(body, "noteTitle"), strOrNull(body, "noteSummary"), strOrNull(body, "noteRaw"));
             return ResponseEntity.ok(out.toString());
         } catch (SecurityException e) {
             JsonObject fo = new JsonObject();
@@ -154,6 +155,94 @@ public class AdHocController {
         } catch (Exception e) {
             log.error("[AdHoc] 追加材料失败 task={}", id, e);
             return err("追加失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 手动动作①（MS3）：解析 / 抓取所选材料。body: {entryIds?: [long…], site?: bool}
+     * entryIds 缺省/为空 = 全部「未执行 + 失败」条目；site 非 null 时对 URL 材料<b>执行时</b>决定
+     * 单页（false）/ 同站点 BFS 递归（true，≤200 页）——BFS 的选择从"添加时"挪到这里。
+     * 单条「重试」也走本接口（entryIds 只含该条；断言面上其他条目 reparse/crawl 与 build 调用次数为 0）。
+     * 本接口不含任何 Wiki 编译；闸门与追加材料同口径（创建者权限 + 实例独占校验）。
+     */
+    @PostMapping(value = "/api/ad-hoc-tasks/{id}/parse-materials", produces = "application/json;charset=UTF-8")
+    public ResponseEntity<String> parseMaterials(@PathVariable Long id, @RequestBody(required = false) String rawBody,
+                                                 jakarta.servlet.http.HttpServletRequest req) {
+        try {
+            JsonObject body = rawBody == null || rawBody.isBlank()
+                    ? new JsonObject() : JsonParser.parseString(rawBody).getAsJsonObject();
+            var task = adHocTasks.require(id);
+            Long creator = RequestIdentity.creator(req, null);
+            Long creatorId = null;
+            if (creator != null) {
+                var emp = employeeService.requirePermission(creator, "supplier");
+                creatorId = emp.getId();
+            }
+            if (task.getInstanceId() != null) {
+                employeeService.assertInstancesUsable(List.of(task.getInstanceId()), creatorId);
+            }
+            List<Long> entryIds = new java.util.ArrayList<>();
+            if (body.has("entryIds") && body.get("entryIds").isJsonArray()) {
+                for (var el : body.getAsJsonArray("entryIds")) entryIds.add(el.getAsLong());
+            }
+            Boolean site = body.has("site") && body.get("site").isJsonPrimitive() ? body.get("site").getAsBoolean() : null;
+            JsonObject out = adHocTasks.parseMaterials(id, entryIds, site);
+            return ResponseEntity.ok(out.toString());
+        } catch (SecurityException e) {
+            JsonObject fo = new JsonObject();
+            fo.addProperty("error", e.getMessage());
+            return ResponseEntity.status(403).body(fo.toString());
+        } catch (IllegalArgumentException e) {
+            return err(e.getMessage());
+        } catch (Exception e) {
+            log.error("[AdHoc] 解析材料失败 task={}", id, e);
+            return err("解析失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 手动动作②（MS4/MS8.4）：编译 LLM Wiki。body: {skipFailed?: bool}
+     * 存在未解析（STAGED/进行中）材料 → 400 拒绝并<b>点名</b>（code=NOT_PARSED，无跳过选项）；
+     * 存在 FAILED 材料 → 默认 400 拦住并点名+铺原始失败原因（code=HAS_FAILED）；
+     * 仅当用户显式勾选 skipFailed=true 才跳过失败项编译，且"本版缺 N 项材料"永久记录（wikiMissing）。
+     * 全部就绪 → 真的 build 一次（复用既有 WIKI 段机制，含卡点判定），编译期间 status=WIKI，成功后 READY。
+     */
+    @PostMapping(value = "/api/ad-hoc-tasks/{id}/build-wiki", produces = "application/json;charset=UTF-8")
+    public ResponseEntity<String> buildWiki(@PathVariable Long id, @RequestBody(required = false) String rawBody,
+                                            jakarta.servlet.http.HttpServletRequest req) {
+        try {
+            JsonObject body = rawBody == null || rawBody.isBlank()
+                    ? new JsonObject() : JsonParser.parseString(rawBody).getAsJsonObject();
+            var task = adHocTasks.require(id);
+            Long creator = RequestIdentity.creator(req, null);
+            Long creatorId = null;
+            if (creator != null) {
+                var emp = employeeService.requirePermission(creator, "supplier");
+                creatorId = emp.getId();
+            }
+            if (task.getInstanceId() != null) {
+                employeeService.assertInstancesUsable(List.of(task.getInstanceId()), creatorId);
+            }
+            boolean skipFailed = body.has("skipFailed") && body.get("skipFailed").isJsonPrimitive()
+                    && body.get("skipFailed").getAsBoolean();
+            adHocTasks.buildWiki(id, skipFailed);
+            return ResponseEntity.ok(adHocTasks.detail(id).toString());
+        } catch (SecurityException e) {
+            JsonObject fo = new JsonObject();
+            fo.addProperty("error", e.getMessage());
+            return ResponseEntity.status(403).body(fo.toString());
+        } catch (AdHocService.BuildBlockedException e) {
+            // 拦截必须结构化点名（MS4/MS8.4）：前端把 blocked 清单铺在拦截卡上，按 code 决定是否给"显式跳过"勾选
+            JsonObject o = new JsonObject();
+            o.addProperty("error", e.getMessage());
+            o.addProperty("code", e.kind);
+            o.add("blocked", e.blocked);
+            return ResponseEntity.badRequest().body(o.toString());
+        } catch (IllegalArgumentException e) {
+            return err(e.getMessage());
+        } catch (Exception e) {
+            log.error("[AdHoc] 编译 Wiki 失败 task={}", id, e);
+            return err("编译失败: " + e.getMessage());
         }
     }
 
