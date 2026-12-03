@@ -1049,4 +1049,23 @@ class AdHocServiceTest {
         assertEquals(78L, h.wikiRow.getId(), "编译产生新版本行（不是复用被拒的那版）");
         assertEquals("", h.task.getPendingQuestion());
     }
+
+    // ===== j) 12-02-story：待发进展评论队列持久化往返（补发时序的依据） =====
+
+    @Test
+    void commentQueueRoundTripsThroughTaskColumn() {
+        var h = new Harness();
+        AdHocTask t = h.givenTask("READY", "");
+        assertTrue(h.service.readCommentQueue(t).isEmpty(), "空列按空队列处理");
+
+        h.service.writeCommentQueue(t, List.of("- 第一条", "- 第二条"));
+        assertEquals(List.of("- 第一条", "- 第二条"), h.service.readCommentQueue(t),
+                "队列经 pendingStoryComments 列无损往返、保序（时序=补发顺序，R3 不丢不重）");
+        verify(h.taskRepo, atLeastOnce()).save(t);
+
+        // 内容含换行/引号/&/尖括号也不得破坏 JSON 往返（评论正文常态字符）
+        String nasty = "- 背景：a&b \"quoted\" <tag>\n- 校验：第二行";
+        h.service.writeCommentQueue(t, List.of(nasty));
+        assertEquals(List.of(nasty), h.service.readCommentQueue(t));
+    }
 }

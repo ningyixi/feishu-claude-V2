@@ -66,6 +66,12 @@ public final class MeegleCli {
         while (k < lines.length && lines[k].isBlank()) k++;
         List<String> block = new ArrayList<>();
         int blockEnd = k;
+        // 显式「无」独占一行（契约格式，兼容标记后内联「：无」）随标记一起吞掉——
+        // 否则它残留进归还用户的正文，行尾挂一个孤零零的「无」（契约外泄）
+        if (k < lines.length) {
+            String first = lines[k].strip().replaceFirst("^[：:]\\s*", "");
+            if (first.equals("无") || first.equalsIgnoreCase("none")) blockEnd = k + 1;
+        }
         for (int j = k; j < lines.length; j++) {
             String s = lines[j].strip();
             boolean listish = s.startsWith("- ") || s.startsWith("* ") || s.matches("^\\d+[.、]\\s?\\S.*")
@@ -75,7 +81,9 @@ public final class MeegleCli {
             blockEnd = j + 1;
         }
         String blockText = String.join("\n", block).strip();
-        boolean none = blockText.isEmpty() || blockText.equals("无") || blockText.equalsIgnoreCase("none");
+        // 列表写法的「无」（- 无 / * 无 / 1. 无）同样=显式不动作——绝不能把一行「无」刷进协作方可见的 story
+        String bare = blockText.replaceAll("(?m)^\\s*(?:[-*•]|\\d+[.、])\\s*", "").strip();
+        boolean none = bare.isEmpty() || bare.equals("无") || bare.equalsIgnoreCase("none");
         String tail = String.join("\n", java.util.Arrays.copyOfRange(lines, blockEnd, lines.length));
         String cleaned = (head + "\n" + tail).strip();
         return new BlockExtract(cleaned, none ? null : blockText, none);
@@ -101,6 +109,10 @@ public final class MeegleCli {
                         return new Outcome("NEED_LOGIN", LOGIN_HINT + "（原始: " + brief(json) + "）");
                     }
                     return new Outcome("FAILED", "meegle: " + brief(hay));
+                }
+                // success 显式 false 且无 error 对象也算失败——发评论是不可逆外发，误报「📌 已发」比报失败更糟
+                if (o.has("success") && o.get("success").isJsonPrimitive() && !"true".equals(prim(o, "success"))) {
+                    return new Outcome("FAILED", "meegle success=false: " + brief(json));
                 }
                 if (!o.has("error")) return new Outcome("OK", "");
             } catch (Exception ignored) { /* 非 JSON 落到下面 */ }

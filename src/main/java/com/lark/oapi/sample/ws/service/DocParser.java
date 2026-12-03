@@ -340,12 +340,13 @@ public final class DocParser {
         if (url == null || url.isBlank()) throw new IOException("飞书文档链接为空");
         // 纵深防御：即使上游强制 type=feishu_doc 绕过 detectSourceType，本原语也只认真飞书域名——
         // 任意 URL 不喂给 lark-cli。域名/字符校验纯本地先行，SSRF 闸（含 DNS）断后：畸形输入零网络即失败
+        // 12-02-story：story 专用拦截必须先于域名闸——isFeishuDocUrl 已把 project.feishu.cn 排除在外，
+        // 顺序反了这里永远轮不到，用户只能看到泛化域名拒绝而非可执行的「改按 meego_story 解析」提示
+        if (MeegleCli.parseStoryRef(url) != null) {
+            throw new IOException("这是飞书项目 story 链接，应按「需求story」(meego_story) 类型解析，lark-cli 读不了工作项: " + url);
+        }
         if (!isFeishuDocUrl(url.strip().toLowerCase())) {
             throw new IOException("仅支持飞书文档链接（https，feishu.cn / larksuite.com 及其子域）: " + url);
-        }
-        if (MeegleCli.parseStoryRef(url) != null) {
-            // 12-02-story：project.feishu.cn 也是 feishu.cn 子域，但它是 Meego 工作项，lark-cli 读不了——单独拦截
-            throw new IOException("这是飞书项目 story 链接，应按「需求story」(meego_story) 类型解析，lark-cli 读不了工作项: " + url);
         }
         URI u;
         try { u = new URI(url.strip()); } catch (URISyntaxException e) { throw new IOException("飞书文档链接非法: " + url); }

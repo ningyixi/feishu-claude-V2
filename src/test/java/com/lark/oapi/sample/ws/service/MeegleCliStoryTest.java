@@ -2,6 +2,8 @@ package com.lark.oapi.sample.ws.service;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -78,6 +80,25 @@ class MeegleCliStoryTest {
         MeegleCli.BlockExtract x = MeegleCli.extractStoryComment(reply);
         assertTrue(x.none(), "块内容只有「无」= 显式不动作，不发送");
         assertFalse(x.cleaned().contains("需求进展评论"));
+        assertEquals("本轮只是答疑。", x.cleaned(), "「无」行必须随标记一起剥掉，不能在用户可见正文末尾挂孤行");
+    }
+
+    @Test
+    void inlineNoneAfterMarkIsFullyStripped() {
+        // 实例可能不按契约换行而写「【需求进展评论】：无」——同样剥干净且不发送
+        MeegleCli.BlockExtract x = MeegleCli.extractStoryComment("答疑。\n【需求进展评论】：无\n");
+        assertTrue(x.none());
+        assertNull(x.block());
+        assertEquals("答疑。", x.cleaned());
+    }
+
+    @Test
+    void listFormNoneIsNotSent() {
+        // 「- 无」也是显式不动作——绝不能把一行「无」刷进协作方可见的 story 评论区
+        MeegleCli.BlockExtract x = MeegleCli.extractStoryComment("答疑。\n【需求进展评论】\n- 无\n");
+        assertTrue(x.none());
+        assertNull(x.block());
+        assertEquals("答疑。", x.cleaned());
     }
 
     @Test
@@ -120,6 +141,21 @@ class MeegleCliStoryTest {
                 "{\"error\":{\"code\":\"SERVER_CALL_FAILED\",\"message\":\"project_key is empty\"}}", 1).kind());
         assertEquals("FAILED", MeegleCli.classifyResult("boom not json", 2).kind());
         assertEquals("FAILED", MeegleCli.classifyResult("", 1).kind());
+    }
+
+    @Test
+    void explicitSuccessFalseIsFailed() {
+        // success:false 且无 error 对象不得判 OK——外发不可逆，误报「📌 已发」比报失败更糟
+        assertEquals("FAILED", MeegleCli.classifyResult("{\"action\":\"create\",\"success\":false}", 0).kind());
+        assertEquals("OK", MeegleCli.classifyResult("{\"action\":\"create\",\"success\":true}", 0).kind());
+    }
+
+    @Test
+    void fetchFeishuDocRejectsStoryLinkWithSpecificHint() {
+        // story 专用提示必须先于泛化域名拒绝（isFeishuDocUrl 已排除 project 域，顺序错了该提示是死代码）；零网络
+        IOException e = assertThrows(IOException.class,
+                () -> DocParser.fetchFeishuDocToMarkdown("https://project.feishu.cn/dida/story/detail/42"));
+        assertTrue(e.getMessage().contains("meego_story"), "实际: " + e.getMessage());
     }
 
     @Test

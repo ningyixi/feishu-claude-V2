@@ -1357,6 +1357,10 @@ public class AdHocService {
                 + "块本身不要出现在正文其它位置，且一轮只出现一个块。\n";
     }
 
+    /** 同一任务的评论投递互斥锁（轮次重叠时队列 read-modify-write 防丢发/重发）；按任务隔离，跨任务不互阻 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.locks.ReentrantLock> storyLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /**
      * 代发一条进展评论到所有 story 目标：先补发历史积压（时序保持），再发本条。
      * 登录卡点 → 入 AdHocTask.pendingStoryComments 持久队列，后续任一轮成功时自动补发。
@@ -1365,38 +1369,54 @@ public class AdHocService {
     private String deliverStoryComment(AdHocTask t, String block) {
         java.util.List<MeegleCli.StoryRef> targets = kbService.storyRefs(t.getKbCode());
         if (targets.isEmpty()) return "";
-        java.util.List<String> queue = readCommentQueue(t);
-        queue.add(block);
-        if (!MeegleCli.authOk()) {
-            writeCommentQueue(t, queue);
-            log.warn("[AdHoc] 任务 {} meegle 未登录，进展评论进入待发队列（现 {} 条）", t.getId(), queue.size());
-            return MeegleCli.LOGIN_HINT;
-        }
-        java.util.List<String> remaining = new ArrayList<>(queue);
-        int sent = 0;
-        boolean loginGate = false;
-        for (String content : queue) {
-            boolean curLogin = false;
-            boolean curOk = true;
-            for (MeegleCli.StoryRef ref : targets) {
-                MeegleCli.Outcome o = MeegleCli.addComment(ref, content);
-                if ("NEED_LOGIN".equals(o.kind())) { curLogin = true; break; }
-                if (!"OK".equals(o.kind())) {
-                    curOk = false;   // R7：内容级失败不入队列重试（重试无意义），记事件后丢弃
-                    log.warn("[AdHoc] 任务 {} story {} 评论发送失败: {}", t.getId(), ref.workItemId(), o.brief());
-                }
+        // 同一任务的轮次可能重叠（用户连发两句，上一轮还在发评论时下一轮已终局）：队列是
+        // read-modify-write，不互斥会丢发/重发。ReentrantLock 而非 synchronized——虚拟线程阻塞不钉载体
+        java.util.concurrent.locks.ReentrantLock lock =
+                storyLocks.computeIfAbsent(t.getId(), k -> new java.util.concurrent.locks.ReentrantLock());
+        lock.lock();
+        try {
+            AdHocTask live = taskRepo.findById(t.getId()).orElse(t);   // 队列以 DB 现值为准，不用 ask() 时的旧快照
+            java.util.List<String> queue = readCommentQueue(live);
+            queue.add(block);
+            if (!MeegleCli.authOk()) {
+                writeCommentQueue(live, queue);
+                log.warn("[AdHoc] 任务 {} meegle 未登录，进展评论进入待发队列（现 {} 条）", t.getId(), queue.size());
+                return MeegleCli.LOGIN_HINT;
             }
-            if (curLogin) { loginGate = true; break; }   // 本条与后续留在队列
-            remaining.remove(content);
-            if (curOk) sent++;
+            java.util.List<String> remaining = new ArrayList<>(queue);
+            int sent = 0;
+            boolean loginGate = false;
+            String fail = "";
+            for (String content : queue) {
+                boolean curLogin = false;
+                boolean curOk = true;
+                for (MeegleCli.StoryRef ref : targets) {
+                    MeegleCli.Outcome o = MeegleCli.addComment(ref, content);
+                    if ("NEED_LOGIN".equals(o.kind())) { curLogin = true; break; }
+                    if (!"OK".equals(o.kind())) {
+                        curOk = false;   // R7：内容级失败不入队列重试（重试无意义），记事件后丢弃
+                        fail = o.brief();
+                        log.warn("[AdHoc] 任务 {} story {} 评论发送失败: {}", t.getId(), ref.workItemId(), o.brief());
+                    }
+                }
+                if (curLogin) { loginGate = true; break; }   // 本条与后续留在队列
+                remaining.remove(content);
+                if (curOk) sent++;
+            }
+            writeCommentQueue(live, remaining);
+            if (loginGate) {
+                log.warn("[AdHoc] 任务 {} 发送中途 meegle 登录失效，剩余 {} 条转入待发队列", t.getId(), remaining.size());
+                return MeegleCli.LOGIN_HINT;
+            }
+            String okNote = sent > 0 ? "📌 已发进展评论到需求 story（" + targets.stream().map(MeegleCli.StoryRef::workItemId)
+                    .reduce((a, b) -> a + "、" + b).orElse("") + "）" : "";
+            if (fail.isEmpty()) return okNote;
+            // R7「本轮提示一次」：块已被剥掉而评论没进 story，不能静默——用户必须看得见失败
+            String warn = "⚠ 进展评论发送失败（内容级错误，已丢弃不重试）: " + fail;
+            return okNote.isEmpty() ? warn : okNote + "\n" + warn;
+        } finally {
+            lock.unlock();
         }
-        writeCommentQueue(t, remaining);
-        if (loginGate) {
-            log.warn("[AdHoc] 任务 {} 发送中途 meegle 登录失效，剩余 {} 条转入待发队列", t.getId(), remaining.size());
-            return MeegleCli.LOGIN_HINT;
-        }
-        return sent > 0 ? "📌 已发进展评论到需求 story（" + targets.stream().map(MeegleCli.StoryRef::workItemId)
-                .reduce((a, b) -> a + "、" + b).orElse("") + "）" : "";
     }
 
     java.util.List<String> readCommentQueue(AdHocTask t) {
@@ -1421,9 +1441,14 @@ public class AdHocService {
             o.addProperty("content", c);
             arr.add(o);
         }
+        // 写前回读（markStandblock 同款惯例）：t 可能是 ask() 开始时的快照，整实体 save 会把轮次
+        // 期间流水线等其它路径写入的列回退——回读后只更新队列列，并同步手中快照
         t.setPendingStoryComments(arr.toString());
+        AdHocTask live = taskRepo.findById(t.getId()).orElse(null);
+        if (live == null) return;   // 任务已被删除：不复活行（markStandblock 同款取舍）
+        live.setPendingStoryComments(arr.toString());
         try {
-            taskRepo.save(t);
+            taskRepo.save(live);
         } catch (Exception e) {
             log.warn("[AdHoc] 任务 {} 待发评论队列持久化失败: {}", t.getId(), e.getMessage());
         }

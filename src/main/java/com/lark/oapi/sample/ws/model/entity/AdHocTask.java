@@ -116,7 +116,7 @@ public class AdHocTask {
     private Long blockedRevision;
 
     /**
-     * 12-02-story：meegle 登录卡点时积压的待发进展评论（JSON 数组 [{"at":…,"target":…,"content":…}]）。
+     * 12-02-story：meegle 登录卡点时积压的待发进展评论（JSON 数组 [{"at":…,"content":…}]，数组序即时序）。
      * 任一轮发送成功时按时序一并补发并清空；重启不丢（评论是对协作方的承诺）。
      */
     @Lob
