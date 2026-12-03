@@ -1,0 +1,3 @@
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/tasks/11-27-gitbook-404/research/gitbook-soft-404.md", "reason": "对照实测证据核验守卫逻辑与 AC3 现网验证是否落实"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/quality-guidelines.md", "reason": "验收口径：测试覆盖、零回归、提交隔离（勿混 11-24 WIP）"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/error-handling.md", "reason": "核验新增 IOException 的分级与文案符合规范"}

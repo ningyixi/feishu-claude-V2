@@ -1,0 +1,6 @@
+{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/supplier-context.md", "reason": "adhoc 手动阶段改造所需：KB 上下文/实体列规范/错误可读性/Wiki 取材边界/前端事件纪律"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/database-guidelines.md", "reason": "adhoc 手动阶段改造所需：KB 上下文/实体列规范/错误可读性/Wiki 取材边界/前端事件纪律"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/error-handling.md", "reason": "adhoc 手动阶段改造所需：KB 上下文/实体列规范/错误可读性/Wiki 取材边界/前端事件纪律"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/supplier-wiki.md", "reason": "adhoc 手动阶段改造所需：KB 上下文/实体列规范/错误可读性/Wiki 取材边界/前端事件纪律"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/frontend/composer-and-events.md", "reason": "adhoc 手动阶段改造所需：KB 上下文/实体列规范/错误可读性/Wiki 取材边界/前端事件纪律"}

@@ -1,0 +1,3 @@
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/tasks/12-02-kb-lark-cli/prd.md", "reason": "对照 R1-R5/AC1-AC6 核验；Out of Scope 不误做"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/quality-guidelines.md", "reason": "提交隔离与构建纪律核查"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/error-handling.md", "reason": "卡点/失败文案分级核查（鉴权失败≠无权限≠其它错误）"}

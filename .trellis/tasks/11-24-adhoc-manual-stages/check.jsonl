@@ -1,0 +1,6 @@
+{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/supplier-context.md", "reason": "质检据此起码核对不自动、失败可见、墓碑与脏计数语义"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/database-guidelines.md", "reason": "质检据此起码核对不自动、失败可见、墓碑与脏计数语义"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/error-handling.md", "reason": "质检据此起码核对不自动、失败可见、墓碑与脏计数语义"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/supplier-wiki.md", "reason": "质检据此起码核对不自动、失败可见、墓碑与脏计数语义"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/frontend/composer-and-events.md", "reason": "质检据此起码核对不自动、失败可见、墓碑与脏计数语义"}

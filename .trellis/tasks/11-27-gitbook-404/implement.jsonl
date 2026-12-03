@@ -1,0 +1,4 @@
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/tasks/11-27-gitbook-404/research/gitbook-soft-404.md", "reason": "根因实测证据表、软404签名依据、测试基建约束（SSRF拒回环→纯函数单测+现网人工实测）"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/supplier-context.md", "reason": "KB 条目收录纪律与错误可读性规范——守卫文案与失败分级必须对齐"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/error-handling.md", "reason": "异常分级（单页失败 vs 致命）与文案规范，fetchPage 抛错语义依据"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/quality-guidelines.md", "reason": "单测组织与回归纪律（零网络测试、夹具常量）"}
