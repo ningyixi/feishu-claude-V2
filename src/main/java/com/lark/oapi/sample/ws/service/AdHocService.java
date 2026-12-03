@@ -1,6 +1,7 @@
 package com.lark.oapi.sample.ws.service;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.lark.oapi.sample.ws.model.entity.AdHocChat;
@@ -215,7 +216,7 @@ public class AdHocService {
                 throw new IllegalArgumentException("单条文档来源过长（≤" + MAX_SOURCE_LINE_CHARS + " 字符）");
             }
             String type = detectType(value);
-            if (!"url".equals(type) && !"feishu_doc".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+            if (!"url".equals(type) && !"feishu_doc".equals(type) && !"meego_story".equals(type) && !Files.isRegularFile(Paths.get(value))) {
                 // 12-02：飞书链接值不是本地文件，走 URL 语义免存在性检查
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);
             }
@@ -375,7 +376,7 @@ public class AdHocService {
                 throw new IllegalArgumentException("单条文档来源过长（≤" + MAX_SOURCE_LINE_CHARS + " 字符）");
             }
             String type = detectType(value);
-            if (!"url".equals(type) && !"feishu_doc".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+            if (!"url".equals(type) && !"feishu_doc".equals(type) && !"meego_story".equals(type) && !Files.isRegularFile(Paths.get(value))) {
                 // 12-02：飞书链接值不是本地文件，走 URL 语义免存在性检查
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);
             }
@@ -1341,6 +1342,93 @@ public class AdHocService {
         return s.length() > max ? s.substring(0, max) + "…" : s;
     }
 
+    // ===== 12-02-story：需求进展评论（实例写摘要 + 后端代发 meegle story 评论） =====
+
+    /** kb 有已入库的 meego_story 时，往对话注入头追加评论契约；无目标则空串零打扰 */
+    String storyCommentContract(String kbCode) {
+        java.util.List<MeegleCli.StoryRef> refs = kbService.storyRefs(kbCode);
+        if (refs.isEmpty()) return "";
+        String ids = refs.stream().map(MeegleCli.StoryRef::workItemId).reduce((a, b) -> a + "、" + b).orElse("");
+        return "\n【进展评论契约】本任务知识库绑定了需求 story（" + ids
+                + "）。每当你完成一个有实质动作的动作（改代码/跑验证/排查出结论等），在回复的最末尾追加一个进展评论块，"
+                + "格式为分点列表、每点一句话概括（参考分点：背景/证据/做了什么/校验通过的办法），例：\n"
+                + MeegleCli.BLOCK_MARK + "\n- 背景：…\n- 我做了什么：…\n- 校验通过的办法：…\n"
+                + "本轮只是答疑或没有实质动作时，块下写单行「无」。系统会把该块代发进 story 评论区并从用户可见回复中剥离；"
+                + "块本身不要出现在正文其它位置，且一轮只出现一个块。\n";
+    }
+
+    /**
+     * 代发一条进展评论到所有 story 目标：先补发历史积压（时序保持），再发本条。
+     * 登录卡点 → 入 AdHocTask.pendingStoryComments 持久队列，后续任一轮成功时自动补发。
+     * 返回给用户看的行（空串=什么都没发生）。
+     */
+    private String deliverStoryComment(AdHocTask t, String block) {
+        java.util.List<MeegleCli.StoryRef> targets = kbService.storyRefs(t.getKbCode());
+        if (targets.isEmpty()) return "";
+        java.util.List<String> queue = readCommentQueue(t);
+        queue.add(block);
+        if (!MeegleCli.authOk()) {
+            writeCommentQueue(t, queue);
+            log.warn("[AdHoc] 任务 {} meegle 未登录，进展评论进入待发队列（现 {} 条）", t.getId(), queue.size());
+            return MeegleCli.LOGIN_HINT;
+        }
+        java.util.List<String> remaining = new ArrayList<>(queue);
+        int sent = 0;
+        boolean loginGate = false;
+        for (String content : queue) {
+            boolean curLogin = false;
+            boolean curOk = true;
+            for (MeegleCli.StoryRef ref : targets) {
+                MeegleCli.Outcome o = MeegleCli.addComment(ref, content);
+                if ("NEED_LOGIN".equals(o.kind())) { curLogin = true; break; }
+                if (!"OK".equals(o.kind())) {
+                    curOk = false;   // R7：内容级失败不入队列重试（重试无意义），记事件后丢弃
+                    log.warn("[AdHoc] 任务 {} story {} 评论发送失败: {}", t.getId(), ref.workItemId(), o.brief());
+                }
+            }
+            if (curLogin) { loginGate = true; break; }   // 本条与后续留在队列
+            remaining.remove(content);
+            if (curOk) sent++;
+        }
+        writeCommentQueue(t, remaining);
+        if (loginGate) {
+            log.warn("[AdHoc] 任务 {} 发送中途 meegle 登录失效，剩余 {} 条转入待发队列", t.getId(), remaining.size());
+            return MeegleCli.LOGIN_HINT;
+        }
+        return sent > 0 ? "📌 已发进展评论到需求 story（" + targets.stream().map(MeegleCli.StoryRef::workItemId)
+                .reduce((a, b) -> a + "、" + b).orElse("") + "）" : "";
+    }
+
+    java.util.List<String> readCommentQueue(AdHocTask t) {
+        String raw = t.getPendingStoryComments();
+        java.util.List<String> out = new ArrayList<>();
+        if (raw == null || raw.isBlank()) return out;
+        try {
+            for (JsonElement el : JsonParser.parseString(raw).getAsJsonArray()) {
+                if (el.isJsonObject() && el.getAsJsonObject().has("content")) out.add(el.getAsJsonObject().get("content").getAsString());
+            }
+        } catch (Exception e) {
+            log.warn("[AdHoc] 任务 {} 待发评论队列解析失败（按空处理）: {}", t.getId(), e.getMessage());
+        }
+        return out;
+    }
+
+    void writeCommentQueue(AdHocTask t, java.util.List<String> items) {
+        JsonArray arr = new JsonArray();
+        for (String c : items) {
+            JsonObject o = new JsonObject();
+            o.addProperty("at", java.time.LocalDateTime.now().toString());
+            o.addProperty("content", c);
+            arr.add(o);
+        }
+        t.setPendingStoryComments(arr.toString());
+        try {
+            taskRepo.save(t);
+        } catch (Exception e) {
+            log.warn("[AdHoc] 任务 {} 待发评论队列持久化失败: {}", t.getId(), e.getMessage());
+        }
+    }
+
     /**
      * 用户在页面对话框吩咐一句：落库 user 行 + 预占 agent PENDING 行，随后经
      * {@link ClaudeCodeService#chat} 发到<b>绑定实例主会话</b>——与飞书私聊同一 TerminalSession/
@@ -1369,7 +1457,8 @@ public class AdHocService {
 
         String prompt = buildChatPrompt(
                 wikiHeaderBlock(t.getName(), t.getStatus(), wikiSnapshot(t.getKbCode()),
-                        pendingMaterials(t.getKbCode()), materialFacts(t.getKbCode())),
+                        pendingMaterials(t.getKbCode()), materialFacts(t.getKbCode()))
+                        + storyCommentContract(t.getKbCode()),
                 question);
 
         AdHocChat u = new AdHocChat();
@@ -1393,8 +1482,19 @@ public class AdHocService {
                     String blocker = bad ? null : extractStandblockQuestion(reply);
                     a.setStatus(bad ? "FAILED" : blocker != null ? CHAT_BLOCKED : "DONE");
                     // 命中卡点时把本轮出现过的写类工具动作明写在回复下方（提示词拦不住，只能让用户看见）
-                    a.setText(bad ? (reply == null ? "（无回复）" : reply)
-                            : reply + (blocker != null ? writeActionBanner(progress.toolNames()) : ""));
+                    String display = reply + (blocker != null ? writeActionBanner(progress.toolNames()) : "");
+                    // 12-02-story：正常终局轮才提取【需求进展评论】块→剥块→meegle 代发（登录卡点入待发队列）
+                    if (!bad && blocker == null) {
+                        MeegleCli.BlockExtract x = MeegleCli.extractStoryComment(reply);
+                        if (x.block() != null) {
+                            display = x.cleaned();
+                            String note = deliverStoryComment(t, x.block());
+                            if (!note.isEmpty()) display = display + "\n\n" + note;
+                        } else if (reply.contains(MeegleCli.BLOCK_MARK)) {
+                            display = x.cleaned();   // 显式「无」：只剥块不发送，契约不外泄给用户
+                        }
+                    }
+                    a.setText(bad ? (reply == null ? "（无回复）" : reply) : display);
                     saveQuietly(a);
                     if (blocker != null) markStandblock(taskId, blocker);
                 } catch (Exception e) {

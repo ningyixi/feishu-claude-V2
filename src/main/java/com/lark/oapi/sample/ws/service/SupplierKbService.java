@@ -105,6 +105,12 @@ public class SupplierKbService {
                 e.setStatus("RAW");
                 repo.save(e);
             }
+            case "meego_story" -> {                      // 12-02-story：飞书项目 story，解析走 meegle 拉详情，兼作评论目标
+                DocParser.assertSafeUrl(value.trim());
+                e.setSource(value.trim());
+                e.setStatus("RAW");
+                repo.save(e);
+            }
             case "pdf" -> {
                 Path p = Paths.get(value.trim());
                 if (!Files.isRegularFile(p)) throw new IllegalArgumentException("PDF 文件不存在: " + value);
@@ -194,10 +200,10 @@ public class SupplierKbService {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("内容不能为空");
         type = type == null ? "url" : type.trim().toLowerCase();
         if (!DocParser.PARSABLE_TYPES.contains(type)) {
-            throw new IllegalArgumentException("登记材料仅支持文档来源类型（url/feishu_doc/pdf/html/md/docx/pptx/xlsx/doc）: " + type
+            throw new IllegalArgumentException("登记材料仅支持文档来源类型（url/feishu_doc/meego_story/pdf/html/md/docx/pptx/xlsx/doc）: " + type
                     + "——聊天记录/笔记请走「继续补充材料」的文本通道");
         }
-        if ("url".equals(type) || "feishu_doc".equals(type)) {   // 12-02：飞书链接同为"值即 URL"，不做本地文件存在性检查
+        if ("url".equals(type) || "feishu_doc".equals(type) || "meego_story".equals(type)) {   // URL 语义类型免本地文件存在性检查（12-02/12-03）
             DocParser.assertSafeUrl(value.trim());   // 入库即拦 SSRF（本地校验，不发网络请求；解析/抓取时还会逐跳复核）
         } else if (!Files.isRegularFile(Paths.get(value.trim()))) {
             throw new IllegalArgumentException("文档来源文件不存在: " + value);
@@ -424,7 +430,7 @@ public class SupplierKbService {
     public void reparse(Long id) {
         SupplierKbEntry e = require(id);
         if (!DocParser.PARSABLE_TYPES.contains(e.getType())) {
-            throw new IllegalArgumentException("仅 url/feishu_doc/pdf/html/md/docx/pptx/xlsx/doc 支持解析");
+            throw new IllegalArgumentException("仅 url/feishu_doc/meego_story/pdf/html/md/docx/pptx/xlsx/doc 支持解析");
         }
         e.setStatus("PENDING");
         e.setError("");
@@ -547,6 +553,19 @@ public class SupplierKbService {
 
     /** 注入 agent prompt 的知识库段：索引表 + 先查库规则（R4） */
     public String indexText(String kbCode) { return indexText(kbCode, "all"); }
+
+    /** 12-02-story：该知识库现行可评论的 meego_story 目标（DONE=已入库的活目标；按 workItemId 去重） */
+    public java.util.List<MeegleCli.StoryRef> storyRefs(String kbCode) {
+        java.util.List<MeegleCli.StoryRef> out = new java.util.ArrayList<>();
+        try {
+            for (SupplierKbEntry e : repo.findByKbCodeOrderByCreatedAtAsc(kbCode)) {
+                if (!"meego_story".equals(e.getType()) || !"DONE".equals(e.getStatus())) continue;
+                MeegleCli.StoryRef r = MeegleCli.parseStoryRef(e.getSource());
+                if (r != null && out.stream().noneMatch(x -> x.workItemId().equals(r.workItemId()))) out.add(r);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
 
     /**
      * 飞书对话模式的「供应商知识库指针」（②a）——TEXT 模式工作专用。
@@ -684,6 +703,19 @@ public class SupplierKbService {
                 if (f.title() != null && !f.title().isBlank() && (e.getTitle() == null || e.getTitle().isBlank()
                         || e.getTitle().startsWith(e.getType() + ":") || e.getTitle().startsWith("http"))) {
                     e.setTitle(f.title());   // 飞书文档拿到真标题就替换 URL 占位
+                }
+            } else if ("meego_story".equals(e.getType())) {   // 12-02-story：拉 story 详情入库；登录卡点走同一文案分级
+                MeegleCli.StoryRef ref = MeegleCli.parseStoryRef(e.getSource());
+                if (ref == null) throw new IOException("不是可识别的飞书项目 story 详情链接（project.feishu.cn/<空间>/story/detail/<id>）: " + e.getSource());
+                MeegleCli.StoryDoc d = MeegleCli.fetchStory(ref);
+                if (!"OK".equals(d.kind())) throw new IOException(d.markdown().isBlank() ? d.title() : d.markdown());
+                md = DocParser.header("来源飞书项目story", e.getSource()) + DocParser.chunk(d.markdown().strip() + "\n");
+                meta.addProperty("workItemId", ref.workItemId());
+                meta.addProperty("meegoSpace", ref.simpleName());
+                meta.addProperty("meegoStory", true);
+                if (!d.title().isBlank() && (e.getTitle() == null || e.getTitle().isBlank()
+                        || e.getTitle().startsWith("http"))) {
+                    e.setTitle(d.title());   // story 真标题替换 URL 占位
                 }
             } else if ("pdf".equals(e.getType())) {
                 md = DocParser.pdfToMarkdown(Paths.get(e.getSource()));
@@ -989,7 +1021,7 @@ public class SupplierKbService {
 
     private static String deriveTitle(String type, String value) {
         return switch (type) {
-            case "url", "feishu_doc" -> value.length() > 80 ? value.substring(0, 80) + "…" : value;
+            case "url", "feishu_doc", "meego_story" -> value.length() > 80 ? value.substring(0, 80) + "…" : value;
             case "pdf", "md", "html", "docx", "pptx", "xlsx", "doc" -> {
                 String name = Paths.get(value).getFileName().toString();
                 yield name.replaceAll("(?i)\\.(pdf|md|markdown|txt|html|htm|docx|pptx|xlsx|doc)$", "");
@@ -1005,6 +1037,7 @@ public class SupplierKbService {
         return switch (type) {
             case "url" -> "🔗";
             case "feishu_doc" -> "📄";   // 12-02 飞书需求文档
+            case "meego_story" -> "📌";  // 12-02-story 飞书项目需求 story
             case "pdf" -> "📕";
             case "html" -> "🌐";
             case "md" -> "📃";

@@ -182,7 +182,7 @@ public class QuickProbeService {
             String value = raw == null ? "" : raw.strip();
             if (value.isEmpty() || !lines.add(value)) continue;   // 去空去重
             String type = detectType(value);
-            if (!"url".equals(type) && !"feishu_doc".equals(type) && !Files.isRegularFile(Paths.get(value))) {
+            if (!"url".equals(type) && !"feishu_doc".equals(type) && !"meego_story".equals(type) && !Files.isRegularFile(Paths.get(value))) {
                 // 12-02：飞书链接值不是本地文件，走 URL 语义免存在性检查（与 AdHocService/stage 同款预检；
                 // 漏修时 Windows 下 Paths.get("https://…") 直接 InvalidPathException）
                 throw new IllegalArgumentException("文档来源文件不存在: " + value);

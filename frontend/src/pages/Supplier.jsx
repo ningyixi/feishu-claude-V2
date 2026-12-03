@@ -879,6 +879,7 @@ function CodegenPrepCard({ job, reload, showToast }) {
 const KB_TYPES = {
   url: { icon: '🔗', label: '文档链接', ph: 'https://docs.supplier.com/api（入库后点「解析」抓取转 MD）' },
   feishu_doc: { icon: '📄', label: '需求文档(飞书)', ph: 'https://xxx.feishu.cn/docx/… 或 /wiki/…（入库后点「解析」，lark-cli 拉正文；未登录给登录指引）' },
+  meego_story: { icon: '📌', label: '需求story(项目)', ph: 'https://project.feishu.cn/<空间>/story/detail/<id>（解析拉需求描述；此后每轮动作摘要自动发进 story 评论区）' },
   pdf: { icon: '📕', label: '本地 PDF', ph: 'D:\\docs\\supplier-api.pdf（入库后点「解析」提取转 MD）' },
   html: { icon: '🌐', label: '本地 HTML', ph: 'D:\\supplier-docs\\DIRS\\OTA Default Interface (1).html（入库后点「解析」转 MD；路径可含空格/括号）' },
   md: { icon: '📃', label: '本地 MD', ph: 'D:\\docs\\api.md（已是 Markdown，入库即产物，无需解析）' },
@@ -890,7 +891,7 @@ const KB_TYPES = {
   note: { icon: '📝', label: '笔记', ph: '随手记的要点、口头约定、会议结论…' },
 }
 // 与后端 DocParser.PARSABLE_TYPES 对齐：支持「解析/重解析」按钮的类型
-const KB_PARSABLE = ['url', 'feishu_doc', 'pdf', 'html', 'md', 'docx', 'pptx', 'xlsx', 'doc']
+const KB_PARSABLE = ['url', 'feishu_doc', 'meego_story', 'pdf', 'html', 'md', 'docx', 'pptx', 'xlsx', 'doc']
 const KB_STATUS = {
   // STAGED（11-24-adhoc-manual-stages MS2）：临时需求"添加只登记"的未执行态；工作台/接口建档不产生该状态
   STAGED: { label: '未执行', color: '#6b7280' },

@@ -115,6 +115,14 @@ public class AdHocTask {
     @Column(name = "blocked_revision")
     private Long blockedRevision;
 
+    /**
+     * 12-02-story：meegle 登录卡点时积压的待发进展评论（JSON 数组 [{"at":…,"target":…,"content":…}]）。
+     * 任一轮发送成功时按时序一并补发并清空；重启不丢（评论是对协作方的承诺）。
+     */
+    @Lob
+    @Column(length = 2147483647, name = "pending_story_comments")
+    private String pendingStoryComments = "";
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
@@ -166,6 +174,9 @@ public class AdHocTask {
 
     public Long getBlockedRevision() { return blockedRevision; }
     public void setBlockedRevision(Long blockedRevision) { this.blockedRevision = blockedRevision; }
+
+    public String getPendingStoryComments() { return pendingStoryComments == null ? "" : pendingStoryComments; }
+    public void setPendingStoryComments(String pendingStoryComments) { this.pendingStoryComments = pendingStoryComments; }
 
     /** 空值归一：存量行 NULL 按空串（ddl-auto=update 加列语义） */
     public String getWikiMissing() { return wikiMissing == null ? "" : wikiMissing; }
