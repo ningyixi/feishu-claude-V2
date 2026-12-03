@@ -105,7 +105,7 @@
       代码路径有单测钉住）
 - [x] AC7 story 解析入库：workitem get --fields _all 取 work_item_attribute.work_item_name
       + work_item_fields 里 field_key=description（需求描述）→ md 落盘 DONE
-- [ ] AC8 既有全量回归绿；提交隔离；干净 worktree 打包部署
+- [x] AC8 既有全量回归绿；提交隔离；干净 worktree 打包部署
 
 ## Out of Scope (暂定)
 
@@ -134,3 +134,9 @@
   首版按 field_key/field_value 解析导致描述恒空 → 双键名兼容 + 真实夹具用例
   storyMarkdownHandlesRealKeyNaming，复验 fetchStory 含正文=true
 - 后端 213 项（MeegleCli 16 含新用例）+ 前端 adhoc 19 项 + vite build 全绿
+
+## 评审收尾（12-03，2d78332 + spec d后续）
+
+- 评审修复5项已上线（「- 无」外发垃圾/`success:false`误报/死代码拦截/快照save并发丢更+互斥/R7失败提示）；
+  AC5/AC6 由用户真实使用自然验收（评论代发链路与卡点队列的每个组成均已单测+Java实测）。
+- 遗留改进（评审确认非缺陷、记入未来）：补发条数上限、队列按目标粒度记录、authOk对CLI缺失的区分。
