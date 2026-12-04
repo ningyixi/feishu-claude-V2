@@ -108,8 +108,17 @@ public class AdHocService {
 
     /** 轮询间隔（毫秒）——测试可注入 */
     long pollIntervalMs = 3000;
-    /** 单段等待超时（毫秒）：60 分钟对齐实例轮次硬超时——测试可注入 */
-    long stepTimeoutMs = 60 * 60 * 1000L;
+    /**
+     * 单段等待绝对上限（毫秒）：180 分钟。此前 60 分钟把"慢但在推进"的大 Wiki 编译误杀成
+     * 失败（异步编译线程不受此限、实际会成功，用户重试后秒就绪）。现改为存活感知等待
+     * （{@link #waitUntilAlive}），本值仅作"绝不放行永不推进死循环"的硬兜底——测试可注入。
+     */
+    long stepTimeoutMs = 180 * 60 * 1000L;
+    /**
+     * 存活等待的停滞阈值（毫秒）：进度心跳连续静止这么久才判"卡死"。默认 40 分钟——远大于
+     * 单源/单批的正常耗时（约 1~2.5 分钟），只有真挂死（模型/进程无响应）才触发——测试可注入。
+     */
+    long wikiStallMs = 40 * 60 * 1000L;
 
     /** 睡眠器（抽出来便于单测快进） */
     interface Sleeper { void sleep(long millis) throws InterruptedException; }
@@ -739,7 +748,7 @@ public class AdHocService {
         final boolean[] rebuilt = { false };
         final boolean[] forcePending = { forceRebuild };
         final Long[] rejectedRevision = { task.getBlockedRevision() };   // 上次因卡点被拒的版本（跨重试持久）
-        waitUntil(task.getId(), () -> {
+        waitUntilAlive(task.getId(), () -> {
             SupplierWikiRevision latest = wikiRevisions.findFirstByKbCodeOrderByIdDesc(task.getKbCode()).orElse(null);
             String status = latest == null ? "EMPTY" : (latest.getStatus() == null ? "EMPTY" : latest.getStatus());
             updateWikiStatus(task.getId(), status);
@@ -774,7 +783,17 @@ public class AdHocService {
                     forcePending[0] = false;   // 首版本来就会包含新材料，强制重建已兑现
                     return triggerWikiBuild(task);
             }
-        }, "Wiki 编译等待超时（" + (stepTimeoutMs / 60000) + " 分钟），请重试本段");
+        // 12-04-wiki：存活感知等待——心跳=最新 revision 行进度指纹（编译线程 phase()/逐源
+        // completedSources/save 都会动它）。只要编译在推进就顺延，慢不再被误杀；
+        // 静止满 wikiStallMs 才判卡死；stepTimeoutMs 仅作死循环硬兜底。
+        }, () -> {
+            SupplierWikiRevision latest = wikiRevisions.findFirstByKbCodeOrderByIdDesc(task.getKbCode()).orElse(null);
+            if (latest == null) return "none";
+            return latest.getId() + "|" + latest.getUpdatedAt() + "|" + latest.getCompletedSources()
+                    + "|" + latest.getPhase() + "|" + latest.getStatus();
+        },
+        "Wiki 编译疑似卡死（" + (wikiStallMs / 60000) + " 分钟无进度心跳）——重试本段将凭抽取缓存从断点续跑",
+        "Wiki 编译等待超过绝对上限（" + (stepTimeoutMs / 60000) + " 分钟），请重试本段");
     }
 
     /** Wiki 段卡点：记下被拒版本（重试据此重新编译）+ 走与对话轮同一套"待确认卡 + 飞书推送"落库 */
@@ -861,6 +880,9 @@ public class AdHocService {
     /** 等待探针：null=继续等；空串=成功；其余=段失败原因 */
     private interface WaitProbe { String check(); }
 
+    /** 进度心跳探针：返回一个"进度指纹"字符串；两次取值不同即视为工作仍在推进 */
+    private interface Heartbeat { String sample(); }
+
     /**
      * 轮询等待，每轮先确认任务还存在——用户删除运行中任务后，流水线在下一个轮询点（≤pollInterval）
      * 自行终止，不再触发后续 Wiki 编译等实例侧开销。
@@ -875,6 +897,45 @@ public class AdHocService {
                 throw new IllegalStateException(result);
             }
             if (elapsed >= stepTimeoutMs) throw new IllegalStateException(timeoutHint);
+            sleeper.sleep(pollIntervalMs);
+            elapsed += pollIntervalMs;
+        }
+    }
+
+    /**
+     * 存活感知等待（12-04-wiki）：不再用固定墙钟判超时，而是——
+     * <ul>
+     *   <li>probe 给出终局（空串成功 / 非空失败）→ 立即返回/抛出（语义同 {@link #waitUntil}）；</li>
+     *   <li>heartbeat 指纹每轮变化 → 重置停滞计时，"慢但活着"的编译永不误杀；</li>
+     *   <li>指纹连续静止 ≥ {@code wikiStallMs} → 抛 stallHint（真卡死）；</li>
+     *   <li>总时长 ≥ {@code stepTimeoutMs}（绝对上限兜底）→ 抛 hardHint；</li>
+     *   <li>任务被删除 → 立即终止（沿用既有语义）。</li>
+     * </ul>
+     * 单测快进：sleeper/pollIntervalMs/wikiStallMs/stepTimeoutMs 全可注入，elapsed 按 poll 累加非真实睡眠。
+     */
+    private void waitUntilAlive(Long taskId, WaitProbe probe, Heartbeat heartbeat,
+                                String stallHint, String hardHint) throws InterruptedException {
+        long elapsed = 0, sinceProgress = 0;
+        String last = null;
+        boolean stallWarned = false;
+        while (true) {
+            if (taskRepo.findById(taskId).isEmpty()) throw new IllegalStateException("任务已删除，流水线终止");
+            String result = probe.check();
+            if (result != null) {
+                if (result.isBlank()) return;
+                throw new IllegalStateException(result);
+            }
+            String hb = heartbeat.sample();
+            if (!hb.equals(last)) { last = hb; sinceProgress = 0; stallWarned = false; }   // 有推进 → 顺延
+            else sinceProgress += pollIntervalMs;
+            if (sinceProgress >= wikiStallMs) throw new IllegalStateException(stallHint);
+            if (elapsed >= stepTimeoutMs) throw new IllegalStateException(hardHint);
+            // 接近停滞阈值时点名一次（不刷屏）：让用户知道系统看见的仍是活的编译而非死等
+            if (!stallWarned && sinceProgress >= wikiStallMs * 3 / 4) {
+                stallWarned = true;
+                log.warn("[AdHoc] 任务 {} 等待已静止 {} 分钟（阈值 {} 分钟将判卡死）——若编译仍在推进会自动顺延",
+                        taskId, sinceProgress / 60000, wikiStallMs / 60000);
+            }
             sleeper.sleep(pollIntervalMs);
             elapsed += pollIntervalMs;
         }

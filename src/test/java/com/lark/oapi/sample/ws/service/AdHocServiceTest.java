@@ -1068,4 +1068,80 @@ class AdHocServiceTest {
         h.service.writeCommentQueue(t, List.of(nasty));
         assertEquals(List.of(nasty), h.service.readCommentQueue(t));
     }
+
+    // ===== 12-04-wiki：存活感知等待（心跳顺延/卡死/绝对上限） =====
+
+    /** 造一条 BUILDING revision（phase/completedSources 每次不同=活着的心跳） */
+    private SupplierWikiRevision aliveRow(int tick) {
+        SupplierWikiRevision r = revision(900L);
+        r.setKbCode("adhoc-1");
+        r.setStatus("BUILDING");
+        r.setCompletedSources(tick);
+        r.setPhase("抽取中 源" + tick);
+        return r;
+    }
+
+    private SupplierWikiRevision readyRow() {
+        SupplierWikiRevision r = revision(901L);
+        r.setKbCode("adhoc-1");
+        r.setStatus("READY");
+        r.setManifestJson("{\"pages\":[],\"entrypoints\":{\"all\":[]},\"critical\":[]}");
+        return r;
+    }
+
+    @Test
+    void wikiWaitSurvivesBeyondStallWindowWhileHeartbeatMoves() {
+        var h = new Harness();
+        h.givenTask("WIKI", "");
+        h.service.pollIntervalMs = 1000;
+        h.service.wikiStallMs = 5_000;      // 5 个静止轮即卡死
+        h.service.stepTimeoutMs = 100_000;  // 绝对上限足够高
+        final int[] tick = {0};
+        when(h.wikiRevisions.findFirstByKbCodeOrderByIdDesc(anyString())).thenAnswer(inv -> {
+            int t = tick[0]++;
+            if (t < 2) return Optional.empty();          // 先 EMPTY 触发 build
+            if (t < 20) return Optional.of(aliveRow(t)); // 心跳每轮都在动，共超 2 个停滞窗口
+            return Optional.of(readyRow());
+        });
+
+        h.service.runPipeline(1L, "WIKI");
+
+        assertEquals("READY", h.task.getStatus(),
+                "心跳持续推进的慢编译绝不能被停滞墙钟误杀（本次跨越了 " + (20 - 2) + " 轮 > stall 窗口）");
+    }
+
+    @Test
+    void wikiWaitFailsAsStalledWhenHeartbeatFrozen() {
+        var h = new Harness();
+        h.givenTask("WIKI", "");
+        h.service.pollIntervalMs = 1000;
+        h.service.wikiStallMs = 5_000;
+        h.service.stepTimeoutMs = 100_000;
+        final SupplierWikiRevision frozen = aliveRow(1);   // 指纹永不变化=真卡死
+        when(h.wikiRevisions.findFirstByKbCodeOrderByIdDesc(anyString())).thenAnswer(inv ->
+                Optional.of(frozen));
+
+        h.service.runPipeline(1L, "WIKI");
+
+        assertEquals("WIKI", h.task.getStatus());
+        assertTrue(h.task.getError().contains("卡死"), h.task.getError());
+        assertTrue(h.sleeps.get() <= 7, "停滞判定应远早于绝对上限触发: sleeps=" + h.sleeps.get());
+    }
+
+    @Test
+    void wikiWaitHitsAbsoluteCapEvenIfHeartbeatMovesForever() {
+        var h = new Harness();
+        h.givenTask("WIKI", "");
+        h.service.pollIntervalMs = 1000;
+        h.service.wikiStallMs = 60_000;    // 永不误判卡死
+        h.service.stepTimeoutMs = 8_000;   // 但绝对上限到点必兜底（防永不 READY 的活僵尸）
+        final int[] tick = {0};
+        when(h.wikiRevisions.findFirstByKbCodeOrderByIdDesc(anyString())).thenAnswer(inv ->
+                Optional.of(aliveRow(tick[0]++)));   // 一直推进，永不 READY
+
+        h.service.runPipeline(1L, "WIKI");
+
+        assertEquals("WIKI", h.task.getStatus());
+        assertTrue(h.task.getError().contains("绝对上限"), h.task.getError());
+    }
 }
