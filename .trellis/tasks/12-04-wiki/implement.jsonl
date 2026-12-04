@@ -1,0 +1,3 @@
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/tasks/12-04-wiki/prd.md", "reason": "心跳等待语义/阈值/四段AC全在此"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/error-handling.md", "reason": "失败分级与超时文案规范"}
+{"file": "Z:/YIXI/work/feishu-claude-V2/.trellis/spec/backend/quality-guidelines.md", "reason": "零回归+干净worktree部署纪律"}
