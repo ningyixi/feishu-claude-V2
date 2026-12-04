@@ -142,29 +142,61 @@ public class SupplierWikiService {
         for(var warning:manifest.getAsJsonArray("warnings"))text.append("【资料缺口】").append(warning.getAsString()).append('\n');
         Map<String,Integer> kinds=new TreeMap<>();for(var el:manifest.getAsJsonArray("pages"))kinds.merge(el.getAsJsonObject().get("kind").getAsString(),1,Integer::sum);
         for(var kind:kinds.entrySet())text.append("- ").append(kind.getKey()).append("（").append(kind.getValue()).append(" 页）：").append(Path.of(row.getDirectory()).resolve("wiki/index-"+kind.getKey()+".md")).append('\n');
-        // 指针化载荷（11-04-wiki-context-pointers）：不内联页面全文；critical 页附硬约束节选（合计≤4000字）；证据按来源去重每页一行
+        // 指针化载荷（11-04-wiki-context-pointers；12-04 预算化降级）：不内联页面全文。
+        // 大 Wiki 单阶段可能 60+ 入口页，全量指针（每页 ~600 字）会撞 32000 硬墙——旧实现直接
+        // 抛"请精简入口页摘要"，但入口页是系统按 stage 自动选的、用户改不了 → 死胡同。现改为
+        // 价值梯度降级（critical 页永不牺牲，非 critical 按 L0→L3 逐级降详略，装不下的计数汇总）：
+        //   L0 摘要+证据行 · L1 去证据行 · L2 单行指针 title→路径 · L3 未列出仅计数
+        // 全降级后仍超（critical 自身撑爆）才报错，文案指向重编译而非"精简摘要"。
         LinkedHashSet<String> criticalIds=new LinkedHashSet<>();manifest.getAsJsonArray("critical").forEach(id->criticalIds.add(id.getAsString()));
+        final int HARD_CAP=32000;   /* 软余量不再需要：降级以全集为目标 */
+        String dir=row.getDirectory();
+        List<String> critOrder=new ArrayList<>(),normOrder=new ArrayList<>();
+        for(String id:required){var p=page(manifest,id);verifyFile(Path.of(dir).resolve("wiki/"+id+".md"),p.get("fileHash").getAsString());
+            (criticalIds.contains(id)?critOrder:normOrder).add(id);}
         int excerptBudget=4000;
-        for(String id:required) {
-            var page=page(manifest,id); verifyFile(Path.of(row.getDirectory()).resolve("wiki/"+id+".md"),page.get("fileHash").getAsString());
-            boolean isCritical=criticalIds.contains(id);
-            text.append("\n## ").append(page.get("title").getAsString()).append(" [").append(id).append("]").append(isCritical?"（必读约束）":"").append('\n')
-                    .append("摘要：").append(page.has("summary")?page.get("summary").getAsString():"").append('\n')
-                    .append("全文：").append(Path.of(row.getDirectory()).resolve("wiki/"+id+".md")).append("（Read 读取）\n");
-            LinkedHashSet<String> srcIds=new LinkedHashSet<>();
-            for(var evidence:page.getAsJsonArray("evidence")) srcIds.add(evidence.getAsJsonObject().get("sourceId").getAsString());
-            if(!srcIds.isEmpty()) text.append("证据来源：").append(String.join(", ",srcIds))
-                    .append(" → ").append(Path.of(row.getDirectory()).resolve("raw")).append("/<来源ID>.md（或 /sources/<来源ID>）\n");
-            if(isCritical && excerptBudget>0) {
-                String content=page.get("content").getAsString();
-                String excerpt=content.length()<=500?content:content.substring(0,500)+"…（节选，全文见上）";
-                if(excerpt.length()>excerptBudget) excerpt=excerpt.substring(0,excerptBudget)+"…";
-                text.append("硬约束节选：\n").append(excerpt).append('\n');
-                excerptBudget-=excerpt.length();
-            }
+        for(String id:critOrder){var p=page(manifest,id);
+            appendCtxPage(text,dir,p,id,true,true);
+            if(excerptBudget>0){String c=p.get("content").getAsString();
+                String excerpt=c.length()<=500?c:c.substring(0,500)+"…（节选，全文见上）";
+                if(excerpt.length()>excerptBudget)excerpt=excerpt.substring(0,excerptBudget)+"…";
+                text.append("硬约束节选：\n").append(excerpt).append('\n');excerptBudget-=excerpt.length();}}
+        // critical 已占位；非 critical 全量按级降详略——宁可全体降档保完整清单，不在高档位偷偷丢页：
+        // L0 摘要+证据 → L1 摘要无证据 → L2 单行指针 → L3 单行也装不下才计数省略。
+        int base=text.length();
+        boolean rendered=false;
+        for(int level=0;level<=2&&!rendered;level++){
+            StringBuilder t=new StringBuilder(text);
+            for(String id:normOrder)t.append(renderPage(dir,page(manifest,id),id,false,level==0,level<=1));
+            if(t.length()<=HARD_CAP){text.setLength(0);text.append(t);rendered=true;}
         }
-        if(text.length()>32000)throw new IllegalArgumentException("Wiki 阶段入口超过 32000 字符（指针化后仍超，请精简入口页摘要）");
+        if(!rendered){   // L3：连单行指针都超限 → 装满预算，剩余计数并指向知识地图
+            StringBuilder t=new StringBuilder(text);int of=0;
+            for(String id:normOrder){
+                String seg=renderPage(dir,page(manifest,id),id,false,false,false);
+                if(t.length()+seg.length()>HARD_CAP-160){of++;continue;}
+                t.append(seg);}
+            if(of>0)t.append("\n另有 ").append(of).append(" 个阶段入口页因预算未列出——摘要见知识地图 ")
+                    .append(Path.of(dir).resolve("wiki/index.md")).append("，全文可按页面ID经上述接口读取。\n");
+            if(t.length()<=HARD_CAP){text.setLength(0);text.append(t);rendered=true;}
+        }
+        if(!rendered)throw new IllegalArgumentException("Wiki 阶段入口结构超限（critical 必读页本体已占 "+base+" 字）——请重新编译 Wiki 收缩必读页");
         return new Context(text.toString(),row.getSourceDigest(),row.getId(),row.getRawChars(),List.copyOf(required));
+    }
+    private static void appendCtxPage(StringBuilder t,String dir,JsonObject page,String id,boolean critical,boolean withEvidence){
+        t.append(renderPage(dir,page,id,critical,withEvidence,true));
+    }
+    private static String renderPage(String dir,JsonObject page,String id,boolean critical,boolean withEvidence,boolean withSummary){
+        StringBuilder t=new StringBuilder();
+        t.append("\n## ").append(page.get("title").getAsString()).append(" [").append(id).append("]").append(critical?"（必读约束）":"").append('\n');
+        if(!withSummary){t.append("全文：").append(Path.of(dir).resolve("wiki/"+id+".md")).append('\n');return t.toString();}
+        t.append("摘要：").append(page.has("summary")?page.get("summary").getAsString():"").append('\n')
+                .append("全文：").append(Path.of(dir).resolve("wiki/"+id+".md")).append("（Read 读取）\n");
+        if(withEvidence){LinkedHashSet<String> srcIds=new LinkedHashSet<>();
+            for(var ev:page.getAsJsonArray("evidence"))srcIds.add(ev.getAsJsonObject().get("sourceId").getAsString());
+            if(!srcIds.isEmpty())t.append("证据来源：").append(String.join(", ",srcIds))
+                    .append(" → ").append(Path.of(dir).resolve("raw")).append("/<来源ID>.md（或 /sources/<来源ID>）\n");}
+        return t.toString();
     }
     public String read(SupplierJob job,Long revisionId,String id,boolean raw) {
         var row=revisions.findById(revisionId).orElseThrow(()->new IllegalArgumentException("Wiki 版本不存在"));
