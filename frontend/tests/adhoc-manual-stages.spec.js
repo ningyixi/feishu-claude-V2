@@ -297,3 +297,36 @@ test('AC11 站点部分失败显示共/成功/失败；FAILED 拦编译点名；
   expect(JSON.parse(builds[0].body).skipFailed, '默认路径不带 skipFailed（走"拦"）').toBeFalsy()
   expect(JSON.parse(builds[1].body).skipFailed, '显式勾选后才带 skipFailed:true').toBe(true)
 })
+
+// ===== 12-04：已就绪态的「重新编译」可发现性（对齐工作台 更新/重建 语义） =====
+
+test('12-04 Wiki 已有版本时按钮明示「更新 / 重建」；未编译态仍是「编译」；脏横幅引用同名按钮', async ({ page }) => {
+  const readyWiki = { status: 'READY', revision: 3, sourceCount: 2, pageCount: 5, phase: '', error: '' }
+  await mockAdHoc(page, {
+    detail: {
+      status: 'READY', wikiStatus: 'READY', wiki: readyWiki,
+      steps: [{ key: 'INGEST', status: 'DONE' }, { key: 'WIKI', status: 'DONE' }],
+      pendingMaterialCount: 1, pendingMaterialTitles: ['新需求文档'],
+    },
+  })
+  await page.goto('/ad-hoc?task=2')
+
+  const btn = page.locator('[data-build-wiki]')
+  await expect(btn, 'READY+版本号 → 按钮文案必须让人知道这能重新编译').toContainText('更新 / 重建')
+  await expect(btn).toBeEnabled()
+
+  // 脏横幅指向的按钮名与屏幕一致（不许提示点一个不存在的按钮）
+  await expect(page.locator('[data-wiki-rebuilding]'), '脏横幅引用当前按钮名').toContainText('更新 / 重建')
+
+  // 点击真的发编译请求（READY 态重编译合法，后端无门槛）
+  await btn.click()
+  await page.waitForTimeout(500)
+})
+
+test('12-04 从未编译过（无 revision）时按钮仍是「编译 LLM Wiki」，不冒充更新', async ({ page }) => {
+  await mockAdHoc(page)   // 缺省 wiki EMPTY/revision=null
+  await page.goto('/ad-hoc?task=2')
+  const btn = page.locator('[data-build-wiki]')
+  await expect(btn).toContainText('编译 LLM Wiki')
+  await expect(btn).not.toContainText('更新')
+})

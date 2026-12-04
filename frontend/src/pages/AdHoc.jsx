@@ -306,6 +306,9 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
 
   const failedStep = detail.error ? (detail.steps || []).find(s => s.status === 'FAILED') : null
   const wiki = detail.wiki || {}
+  // 12-04：对齐工作台 SupplierWikiPanel——已有版本时按钮明示「更新 / 重建」，
+  // 不再是看起来只属于首次的「编译」（用户问"重新编辑 wiki 的按钮在哪"的可发现性根因）
+  const wikiBtnLabel = wiki.revision != null ? '🔁 更新 / 重建 Wiki' : '🕸 编译 LLM Wiki'
 
   return (
     <div>
@@ -384,7 +387,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
           <button className="btn btn-primary" data-build-wiki style={{ fontSize: 12.5, padding: '5px 16px' }}
             disabled={building || detail.running || wiki.status === 'BUILDING'}
             onClick={() => buildWiki(false)}>
-            {building ? '提交中…' : wiki.status === 'BUILDING' || detail.running ? '编译推进中…' : '🕸 编译 LLM Wiki'}
+            {building ? '提交中…' : wiki.status === 'BUILDING' || detail.running ? '编译推进中…' : wikiBtnLabel}
           </button>
         </div>
 
@@ -435,7 +438,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
         {/* MS5 脏提示（只提示不动手）：材料变更（新增/重新解析）后常驻，等用户自己点编译 */}
         {(detail.pendingMaterialCount || 0) > 0 && (
           <div data-wiki-rebuilding style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: '#b45309' }}>
-            ⚠️ 有 {detail.pendingMaterialCount} 项材料变更（新增/重新解析）尚未编译进 Wiki —— 点「编译 LLM Wiki」生效
+            ⚠️ 有 {detail.pendingMaterialCount} 项材料变更（新增/重新解析）尚未编译进 Wiki —— 点「{wikiBtnLabel}」生效
             {Array.isArray(detail.pendingMaterialTitles) && detail.pendingMaterialTitles.length > 0
               ? `（涉及：${detail.pendingMaterialTitles.slice(0, 5).join('、')}${detail.pendingMaterialTitles.length > 5 ? ' 等' : ''}）` : ''}。
             {wiki.status === 'READY' ? `旧版本 #${wiki.revision} 期间继续可用；` : ''}对话照常可用，agent 不会假装 Wiki 已覆盖这些材料。
@@ -445,7 +448,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
             移除语义与新增分开计数：删除绝不会被显示成"新增 N 条材料"，删完也不会毫无提示。 */}
         {(detail.pendingRemovalCount || 0) > 0 && (
           <div data-removal-pending style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: '#b45309' }}>
-            ⚠️ 已有 {detail.pendingRemovalCount} 项材料变更（移除）尚未编译进 Wiki —— 当前 Wiki 版本仍含被移除的内容，点「编译 LLM Wiki」生效。
+            ⚠️ 已有 {detail.pendingRemovalCount} 项材料变更（移除）尚未编译进 Wiki —— 当前 Wiki 版本仍含被移除的内容，点「{wikiBtnLabel}」生效。
           </div>
         )}
         {/* KD5：材料被删空时的可读状态——旧 Wiki 版本保留可查；如实说明此时重编译会因无来源被拒绝（不会产生空 Wiki），
