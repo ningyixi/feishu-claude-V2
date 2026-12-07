@@ -49,6 +49,7 @@ export default function Hooks() {
   const [changeModal, setChangeModal] = useState(null)   // 打开维护记录弹窗的 hook 对象
   const [expanded, setExpanded] = useState({})   // hookId -> runs
   const [toast, setToast] = useState(null)
+  const [query, setQuery] = useState('')   // 12-07：列表模糊搜索（名称/目录/实例/创建人/cron，空格分词 AND）
 
   const load = () => {
     fetch('/api/hooks').then(r => r.json()).then(setHooks).catch(() => {})
@@ -95,17 +96,44 @@ export default function Hooks() {
     setExpanded(p => ({ ...p, [h.id]: runs }))
   }
 
+  // 12-07 模糊搜索：大小写不敏感子串；按空白分词、多词 AND；命中字段见 haystack
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const hookHaystack = h => [
+    h.name, h.intent, h.skillDir, h.cronExpr, TRIGGER_LABEL[h.triggerType] || h.triggerType,
+    String(h.instanceIds || '').split(',').map(id => id && instName(id.trim())).join(' '),
+    h.creatorEmployeeName,
+  ].filter(Boolean).join(' ').toLowerCase()
+  const visible = terms.length === 0 ? hooks : hooks.filter(h => terms.every(t => hookHaystack(h).includes(t)))
+
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <h1 className="page-title" style={{ margin: 0 }}>Skill 自进化 Hook</h1>
           <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
             监控实例对话 → LLM 判定/定时触发 → 从实战中提炼经验 → 自动维护 skill 文件
           </div>
         </div>
-        <button className="btn btn-primary" onClick={() => setEditing('new')}>+ 新建 Hook</button>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <div style={{ position: 'relative' }}>
+            <input data-hook-search className="form-input" style={{ width: 280, fontSize: 12.5, paddingRight: 30 }}
+              placeholder="🔍 搜索：名称 / skill目录 / 实例 / 创建人 / cron（空格分词）"
+              value={query} onChange={e => setQuery(e.target.value)} />
+            {query && (
+              <button data-hook-search-clear onClick={() => setQuery('')} title="清空"
+                style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text-dim)', fontSize: 13 }}>✕</button>
+            )}
+          </div>
+          <button className="btn btn-primary" onClick={() => setEditing('new')}>+ 新建 Hook</button>
+        </div>
       </div>
+
+      {/* 搜索中：命中计数徽标 */}
+      {terms.length > 0 && hooks.length > 0 && (
+        <div data-hook-count style={{ fontSize: 12, color: 'var(--text-dim)', margin: '-4px 0 10px' }}>
+          命中 {visible.length} / 共 {hooks.length} 条{visible.length === 0 ? `——无匹配「${query}」，换关键词或多词用空格收窄` : ''}
+        </div>
+      )}
 
       {/* Hook 卡片列表 */}
       {hooks.length === 0 && (
@@ -113,7 +141,7 @@ export default function Hooks() {
           暂无 Hook。新建一个：比如监控「实例2」的对话，自动维护 D:\feishu-claude-data\create-supplier
         </div>
       )}
-      {hooks.map(savedHook => {
+      {visible.map(savedHook => {
         const h = editing?.id === savedHook.id && draft ? { ...savedHook, ...draft, instanceIds: draft.instanceIds.join(',') } : savedHook
         const last = h.lastRun
         const st = last ? RUN_STATUS[last.status] : null
