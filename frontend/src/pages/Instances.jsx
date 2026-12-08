@@ -3,7 +3,7 @@ import { Surface, useConfirm, useQueryParam } from '../components/ui/FloatingUI'
 import { useState, useEffect } from 'react'
 import ChatHistory from './ChatHistory'
 
-const EMPTY = { name: '', feishuAppId: '', feishuAppSecret: '', authorizedOpenId: '', workingDir: '', claudeModel: '', enabled: true, sandboxLevel: 0 }
+const EMPTY = { name: '', feishuAppId: '', feishuAppSecret: '', authorizedOpenId: '', workingDir: '', claudeModel: '', enabled: true, sandboxLevel: 0, wikiCodes: [] }
 
 // 沙箱档位（与后端 SandboxPolicy 对齐；旗标组合经真实 CLI 实测验证）
 const SANDBOX_LEVELS = [
@@ -93,6 +93,8 @@ export default function Instances() {
   const setChatInstance = instance => setChatId(instance?.id || null)
   const [showForm, setShowForm] = useState(false)
   const [statuses, setStatuses] = useState({})
+  const [catalogs, setCatalogs] = useState([])   // 12-08-llm-wiki：可绑定的 LLM Wiki 清单
+  const [wikiOpen, setWikiOpen] = useState(false)
   // 实例独占绑定：instId(String) → 占用它的数字员工标签
   const [occupied, setOccupied] = useState({})
 
@@ -119,6 +121,8 @@ export default function Instances() {
       const res = await fetch('/api/instances')
       setList(await res.json())
     } catch (e) { showToast('加载失败: ' + e.message, 'error') }
+    // 12-08-llm-wiki：知识库清单（编辑面板的多选数据源）
+    try { setCatalogs(await (await fetch('/api/kb-catalogs')).json()) } catch { /* 静默：知识库接口异常不影响实例页 */ }
     try {
       const emps = await (await fetch('/api/employees')).json()
       const map = {}
@@ -258,8 +262,14 @@ export default function Instances() {
                   <span className="inst-k">📁 目录</span>
                   <span className="inst-v">{dir}</span>
                 </div>
-                <div className="inst-row" data-tooltip={inst.claudeModel || '跟随网关默认模型'} tabIndex={0}>
-                  <span className="inst-k">🧠 模型</span>
+                {(inst.wikiCodes || []).length > 0 && (
+                  <div className="inst-row" data-wiki-badge={String(inst.wikiCodes.length)} tabIndex={0}
+                    data-tooltip={'绑定知识库：' + inst.wikiCodes.map(c => catalogs.find(k => k.kbCode === c)?.title || c).join('、')}>
+                    <span className="inst-k">📚 知识库</span>
+                    <span className="inst-v">{inst.wikiCodes.length} 个</span>
+                  </div>
+                )}
+                <div className="inst-row" data-tooltip={inst.claudeModel || '跟随网关默认模型'} tabIndex={0}>                  <span className="inst-k">🧠 模型</span>
                   <span className="inst-v">{inst.claudeModel || '网关默认'}</span>
                 </div>
                 <div className="inst-row" data-tooltip={inst.feishuAppId || '未配置'} tabIndex={0}>
@@ -364,6 +374,36 @@ export default function Instances() {
                   <div style={{ marginTop: '4px', opacity: 0.75 }}>
                     档位变更在该实例下次会话使用时生效（重建终端进程）。沙箱限制失误/失控的爆炸半径，不防 prompt injection 本身；详见 docs/沙箱方案与威胁模型.md。
                   </div>
+                </div>
+              </div>
+
+              {/* 12-08-llm-wiki：绑定 LLM Wiki（多选下拉）——绑定的知识库指针会注入该实例的对话 */}
+              <div className="form-group">
+                <label className="form-label">绑定 LLM Wiki（多选，对话时自动注入知识指针）</label>
+                <button type="button" className="btn" data-wiki-bind style={{ width: '100%', textAlign: 'left' }}
+                  onClick={() => setWikiOpen(o => !o)}>
+                  📚 {(form.wikiCodes || []).length === 0 ? '未绑定知识库' : `已绑定 ${(form.wikiCodes || []).length} 个：${(form.wikiCodes || []).map(c => catalogs.find(k => k.kbCode === c)?.title || c).join('、')}`}
+                  <span style={{ float: 'right', color: 'var(--text-dim)' }}>{wikiOpen ? '▲' : '▼'}</span>
+                </button>
+                {wikiOpen && (
+                  <div data-wiki-panel style={{ marginTop: 6, maxHeight: 220, overflow: 'auto', border: '1px solid var(--border, #e5e7eb)', borderRadius: 8, padding: '6px 10px' }}>
+                    {catalogs.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: 6 }}>暂无知识库档案——先在「知识库列表」页确认已编译 Wiki</div>}
+                    {catalogs.map(k => (
+                      <label key={k.kbCode} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, padding: '4px 0', cursor: 'pointer' }}>
+                        <input type="checkbox" data-wiki-option={k.kbCode} checked={(form.wikiCodes || []).includes(k.kbCode)}
+                          onChange={() => setForm(prev => {
+                            const cur = prev.wikiCodes || []
+                            return { ...prev, wikiCodes: cur.includes(k.kbCode) ? cur.filter(x => x !== k.kbCode) : [...cur, k.kbCode] }
+                          })} />
+                        <span style={{ fontWeight: 600 }}>{k.title}</span>
+                        <code style={{ fontSize: 11, color: 'var(--text-dim)' }}>{k.kbCode}</code>
+                        {k.status !== 'READY' && <span className="hook-badge dim">{k.status}</span>}
+                      </label>
+                    ))}
+                  </div>
+                )}
+                <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 6 }}>
+                  与实例对话（含飞书私聊）时注入所选知识库的指针块，agent 按目录路径读取知识；与该实例自己任务的 Wiki 指针自动去重。
                 </div>
               </div>
 

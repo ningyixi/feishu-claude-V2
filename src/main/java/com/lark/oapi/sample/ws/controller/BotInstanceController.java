@@ -38,17 +38,26 @@ public class BotInstanceController {
     private final FeishuBotService feishuBotService;
     private final InstanceStatusService instanceStatusService;
     private final com.lark.oapi.sample.ws.service.ClaudeCodeService claudeCodeService;
+    private final com.lark.oapi.sample.ws.service.KbCatalogService kbCatalog;
 
     public BotInstanceController(BotInstanceRepository instanceRepo,
                                  ChatMessageRepository chatMessageRepo,
                                  FeishuBotService feishuBotService,
                                  InstanceStatusService instanceStatusService,
-                                 com.lark.oapi.sample.ws.service.ClaudeCodeService claudeCodeService) {
+                                 com.lark.oapi.sample.ws.service.ClaudeCodeService claudeCodeService,
+                                 com.lark.oapi.sample.ws.service.KbCatalogService kbCatalog) {
         this.instanceRepo = instanceRepo;
         this.chatMessageRepo = chatMessageRepo;
         this.feishuBotService = feishuBotService;
         this.instanceStatusService = instanceStatusService;
         this.claudeCodeService = claudeCodeService;
+        this.kbCatalog = kbCatalog;
+    }
+
+    /** 12-08-llm-wiki：绑定校验失败等参数问题按 400 返回（本控制器无全局 advice 兜底） */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<String> badRequest(IllegalArgumentException e) {
+        return ResponseEntity.status(400).body("{\"error\":\"" + e.getMessage().replace("\"", "'") + "\"}");
     }
 
     /** 全部实例的实时运行状态（前端 4s 轮询，趣味徽章） */
@@ -225,6 +234,22 @@ public class BotInstanceController {
         if (dto.shellWorkingDir() != null) instance.setShellWorkingDir(dto.shellWorkingDir());
         if (dto.claudeWorkingDir() != null) instance.setClaudeWorkingDir(dto.claudeWorkingDir());
         if (dto.claudeModel() != null) instance.setClaudeModel(dto.claudeModel());
+        // 12-08-llm-wiki：绑定 LLM Wiki——清洗去重后校验每个 kbCode 都在知识库目录中（未知=打错或已删，拒绝）
+        if (dto.wikiCodes() != null) {
+            java.util.List<String> clean = new java.util.ArrayList<>();
+            for (String c : dto.wikiCodes()) {
+                String v = c == null ? "" : c.trim();
+                if (v.isEmpty() || v.length() > 120 || v.contains(",")) continue;
+                if (!clean.contains(v)) clean.add(v);
+            }
+            if (!clean.isEmpty()) {
+                java.util.Set<String> known = kbCatalog.knownCodes();
+                for (String c : clean)
+                    if (!known.contains(c))
+                        throw new IllegalArgumentException("知识库不存在，无法绑定: " + c + "（可到「知识库列表」页确认 kbCode；Wiki 目录删除后需先解绑）");
+            }
+            instance.setWikiCodes(String.join(",", clean));
+        }
         // 沙箱档位：仅接受合法值（0/1/2），非法值 fail-closed 保持原值
         if (com.lark.oapi.sample.ws.service.SandboxPolicy.isValidLevel(dto.sandboxLevel())) {
             instance.setSandboxLevel(dto.sandboxLevel());

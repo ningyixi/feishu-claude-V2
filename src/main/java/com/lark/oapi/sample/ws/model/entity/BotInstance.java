@@ -56,6 +56,13 @@ public class BotInstance {
     @Column(name = "last_claude_session_dir", length = 512)
     private String lastClaudeSessionDir = "";
 
+    /**
+     * 绑定的 LLM Wiki kbCode 逗号清单（12-08-llm-wiki）：实例对话时按此注入知识库指针块。
+     * 存 kbCode 非档案 id——kbCode 是 Wiki 的稳定自然键（重编译不改）。getter 归一空串。
+     */
+    @Column(name = "wiki_codes", length = 2000)
+    private String wikiCodes = "";
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
@@ -105,6 +112,9 @@ public class BotInstance {
     public void setLastClaudeSessionId(String lastClaudeSessionId) { this.lastClaudeSessionId = lastClaudeSessionId; }
     public String getLastClaudeSessionDir() { return lastClaudeSessionDir != null ? lastClaudeSessionDir : ""; }
     public void setLastClaudeSessionDir(String lastClaudeSessionDir) { this.lastClaudeSessionDir = lastClaudeSessionDir; }
+
+    public String getWikiCodes() { return wikiCodes == null ? "" : wikiCodes; }
+    public void setWikiCodes(String wikiCodes) { this.wikiCodes = wikiCodes; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

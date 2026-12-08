@@ -13,6 +13,7 @@ public record BotInstanceDTO(
     String claudeModel,
     boolean enabled,
     int sandboxLevel,
+    java.util.List<String> wikiCodes,
     String createdAt,
     String updatedAt
 ) {
@@ -32,6 +33,7 @@ public record BotInstanceDTO(
             e.getClaudeModel(),
             e.isEnabled(),
             e.getSandboxLevel(),
+            com.lark.oapi.sample.ws.service.KbCatalogService.splitCodes(e.getWikiCodes()),
             e.getCreatedAt() != null ? e.getCreatedAt().toString() : "",
             e.getUpdatedAt() != null ? e.getUpdatedAt().toString() : ""
         );

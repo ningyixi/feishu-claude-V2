@@ -52,6 +52,9 @@ public class FeishuBotService {
     private org.springframework.beans.factory.ObjectProvider<SupplierWikiService> supplierWiki;
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<SupplierKbService> supplierKb;
+    // 12-08-llm-wiki：绑定知识库指针同样延迟取用+失败静默（读 wikiCodes 用既有 botInstanceRepo）
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<KbCatalogService> kbCatalog;
 
     /** 指针块数上限（多工作按 updatedAt 新→旧取前 N 块） */
     static final int POINTER_MAX_BLOCKS = 3;
@@ -653,13 +656,28 @@ public class FeishuBotService {
         try {
             var jobs = supplierJobs.getObject()
                     .findByInstanceIdAndStatusInOrderByUpdatedAtDesc(instanceId, List.of("ACTIVE", "COMPLETED"));
-            if (jobs.isEmpty()) return List.of();
             List<String> pointers = new java.util.ArrayList<>();
+            Set<String> covered = new java.util.HashSet<>();
             for (var job : jobs) {
+                covered.add(supplierKb.getObject().kbCode(job));
                 String p = "WIKI".equals(job.getKnowledgeMode())
                         ? supplierWiki.getObject().feishuPointer(job)
                         : supplierKb.getObject().feishuKbPointer(job);
                 if (p != null && !p.isBlank()) pointers.add(p);
+            }
+            // 12-08-llm-wiki：实例手动绑定的知识库（跨 job/临时需求的档案）——同一 kbCode 已被 job 指针
+            // 覆盖则跳过防重复；任何异常整段静默降级（增强信息不得影响对话主链路，沿用既有纪律）
+            try {
+                var inst = botInstanceRepo.findById(instanceId).orElse(null);
+                if (inst != null) {
+                    for (String code : KbCatalogService.splitCodes(inst.getWikiCodes())) {
+                        if (covered.contains(code)) continue;
+                        String p = kbCatalog.getObject().bindingPointer(code);
+                        if (p != null && !p.isBlank()) { pointers.add(p); covered.add(code); }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("[Chat][{}] 绑定 wiki 指针组装失败（本轮跳过）: {}", instanceId, e.getMessage());
             }
             return pointers;
         } catch (Exception e) {
