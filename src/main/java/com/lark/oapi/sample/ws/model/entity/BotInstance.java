@@ -68,9 +68,12 @@ public class BotInstance {
      * 不出现在实例管理列表。触发语义（12-09 用户定稿）：群里有人 @yixi → 代答；
      * 别人私聊 yixi 且正文以 "/ai" 开头 → 代答（RouterDmPoller 以用户身份轮询发现）。
      * 代答一律以 yixi 账号发送（lark-cli user 身份），结尾缀"（ai自动回复）"。
+     * 用 Boolean 非 boolean：ddl-auto 给存量行加列后值为 NULL，primitive 装载会抛
+     * "Can not set boolean field to null"→属性写回失败→Spring 上下文关闭→启动 1 秒后优雅退出
+     * （12-09 现网事故）。getter 归一，业务代码只见 boolean。
      */
     @Column(name = "router_mode")
-    private boolean routerMode = false;
+    private Boolean routerMode = false;
 
     /** yixi 本人的 open_id（ou_…）：群消息 @ 到他、或私聊他带 /ai，都由 Router 代答 */
     @Column(name = "router_owner_open_id", length = 64)
@@ -136,7 +139,7 @@ public class BotInstance {
     public String getWikiCodes() { return wikiCodes == null ? "" : wikiCodes; }
     public void setWikiCodes(String wikiCodes) { this.wikiCodes = wikiCodes; }
 
-    public boolean isRouterMode() { return routerMode; }
+    public boolean isRouterMode() { return Boolean.TRUE.equals(routerMode); }
     public void setRouterMode(boolean routerMode) { this.routerMode = routerMode; }
 
     public String getRouterOwnerOpenId() { return routerOwnerOpenId == null ? "" : routerOwnerOpenId; }
