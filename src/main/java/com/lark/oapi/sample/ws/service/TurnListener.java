@@ -14,6 +14,17 @@ package com.lark.oapi.sample.ws.service;
  */
 public interface TurnListener {
 
+    /** 静默监听（12-09-router：Router 代答不走流式卡片，只要终局文本） */
+    TurnListener NOOP = new TurnListener() {
+        public void onTurnStart() {}
+        public void onThinkingDelta(String delta) {}
+        public void onTextDelta(String delta) {}
+        public void onToolStart(ToolStep step) {}
+        public void onToolEnd(ToolStep step) {}
+        public void onTurnComplete(TurnResult result) {}
+        public void onTurnError(String message, boolean aborted) {}
+    };
+
     /** Non-blocking result handoff before the waiting caller is released. */
     default void onResultAvailable(TurnResult result) {}
 

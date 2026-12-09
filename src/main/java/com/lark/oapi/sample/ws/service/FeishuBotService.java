@@ -92,6 +92,37 @@ public class FeishuBotService {
         return AccessDecision.DENY;
     }
 
+    /** 12-09-router：群消息 Router 门禁判定（pass=转发 query；否则静默跳过） */
+    record RouterGate(boolean pass, String query) {}
+
+    /**
+     * Router 代答门禁（纯函数）。两种触发：
+     * ①直接 @yixi（owner 在 mentionedIds 且非 @所有人）→ 任意群都接；
+     * ②@所有人（text 含 "@_all"）→ 仅当 chatId 在 allChatWhitelist 白名单内才接
+     *   ——防止大群 @所有人 触发 yixi 账号轰炸所有人（用户 2026-12-09 明确要求此收紧）。
+     * 其余不接：发送方是机器人（防 bot 互@风暴）、去@占位后无正文（裸@不回，防骚扰）、
+     * owner 未配置（fail-closed）。@所有人命中时把 "@_all" 占位从 query 剥掉。
+     */
+    static RouterGate decideRouterGate(String ownerOpenId, Set<String> mentionedIds, String senderType,
+                                       String text, String chatId, Set<String> allChatWhitelist) {
+        if (senderType != null && "app".equalsIgnoreCase(senderType.trim())) return new RouterGate(false, "");
+        String owner = ownerOpenId == null ? "" : ownerOpenId.trim();
+        if (owner.isEmpty() || text == null) return new RouterGate(false, "");
+        boolean mentionsAll = text.contains("@_all");
+        boolean pass;
+        if (mentionsAll) {
+            // @所有人：只看白名单，绝不允许靠 owner 被展开而绕过
+            Set<String> wl = allChatWhitelist == null ? Set.of() : allChatWhitelist;
+            pass = chatId != null && wl.contains(chatId.trim());
+        } else {
+            pass = mentionedIds != null && mentionedIds.contains(owner);
+        }
+        if (!pass) return new RouterGate(false, "");
+        String q = text.replace("@_all", " ").replaceAll("@_user_\\d+\\s*", " ").trim();
+        if (q.isEmpty()) return new RouterGate(false, "");
+        return new RouterGate(true, q);
+    }
+
     /**
      * S1：实例未绑定时自动绑定首个私聊者。只允许由已鉴权的飞书事件回调链路调用（无任何 HTTP 入口）。
      * 落库前先读当前行：并发窗口内别人已绑定 → 回到严格匹配语义（不覆盖）；
@@ -259,11 +290,23 @@ public class FeishuBotService {
                             return;
                         }
 
+                        // 12-09-router：被 @ 名单（Router 门禁输入）。SDK 的 MentionEvent.getId() 返回 UserId
+                        // 对象（非 String，2.5.3 实测），取其 openId；无 mentions 时按空集——Router 不回话
+                        // （fail-closed），不会误答普通消息
+                        final java.util.Set<String> mentionedIds = new java.util.HashSet<>();
+                        var mArr = message.getMentions();
+                        if (mArr != null) for (var mt : mArr) {
+                            String mid = mt == null || mt.getId() == null ? null : mt.getId().getOpenId();
+                            if (mid != null && !mid.isBlank()) mentionedIds.add(mid.trim());
+                        }
+                        final String senderTypeForGate = senderType;
+
                         // 与 handleMessage 入口日志配对：区分"线程没启动" vs "启动了但死在里面"
                         log.info("[Feishu][{}] 派发处理线程: msgId={}", instance.getName(), messageId);
                         Thread.ofVirtual().name("msg-" + messageId).start(() -> {
                             try {
-                                handleMessage(instanceId, openId, chatType, chatId, messageId, msgType, rawContent);
+                                handleMessage(instanceId, openId, chatType, chatId, messageId, msgType, rawContent,
+                                        mentionedIds, senderTypeForGate);
                             } catch (Exception e) {
                                 log.error("[Handler] 处理消息异常: openId={}", openId, e);
                                 replyText(instanceId, openId, chatType, chatId, "处理消息时出错了: " + e.getMessage());
@@ -482,6 +525,12 @@ public class FeishuBotService {
     }
 
     private void handleMessage(Long instanceId, String openId, String chatType, String chatId, String messageId, String msgType, String rawContent) {
+        handleMessage(instanceId, openId, chatType, chatId, messageId, msgType, rawContent, java.util.Set.of(), "user");
+    }
+
+    /** 12-09-router：带被@名单与发送方类型的完整形态（卡片动作等旧调用走空集委托，行为逐字不变） */
+    private void handleMessage(Long instanceId, String openId, String chatType, String chatId, String messageId,
+                               String msgType, String rawContent, java.util.Set<String> mentionedIds, String senderType) {
         // 入口日志与 handler 的"派发处理线程"配对：区分"线程没启动" vs "启动了但死在里面"
         // （text 要到下面才解析，入口先打 msgType + rawContent 前 60 字）
         log.info("[Chat][{}] 开始处理: openId={}, chatType={}, msgType={}, msgId={}, raw前60字={}",
@@ -520,8 +569,28 @@ public class FeishuBotService {
             }
         }
 
+        // 12-09-router（12-09 用户改需求：去掉 "/ai" 口令，@yixi即代答）：Router 实例群路径唯一
+        // 入口——消息 @ 到yixi就转发。放在历史保存与 /供应商 等命令处理之前：群内普通消息
+        // （没@yixi）对 Router 零副作用（不写历史、不触发确定性命令、裸@无正文也不回——防骚扰）。
+        // 授权语义=「被 @ 到yixi」本身（跳过 S1 个人绑定门禁——否则同事全被"无权访问"拒死）；
+        // 私聊 Router 仍走原实例语义（yixi自己调试用）。回复身份见 chat 完成段的 routerAsk 分支。
+        boolean routerAsk = false;
+        if (instance.isRouterMode() && "group".equals(chatType)) {
+            RouterGate gate = decideRouterGate(instance.getRouterOwnerOpenId(), mentionedIds, senderType,
+                    isText ? text : null, chatId, KbCatalogService.splitCodes(instance.getRouterAllChatIds())
+                            .stream().collect(java.util.stream.Collectors.toSet()));
+            if (!gate.pass()) {
+                log.info("[Router][{}] 群消息忽略（未@yixi/无正文/发送方为机器人）: msgId={}", instanceId, messageId);
+                return;
+            }
+            text = gate.query();
+            routerAsk = true;
+            log.info("[Router][{}] 命中代答: 提问者={}, 正文前60字={}", instanceId, openId, preview(gate.query(), 60));
+        }
+
         // Workflow commands are deterministic application actions, never routed through Claude or shell.
-        if (isText && (text.equals("/供应商") || text.startsWith("/供应商 "))) {
+        // 12-09-router：Router 代答消息绝不落入确定性命令分支（提问者不是yixi）
+        if (isText && !routerAsk && (text.equals("/供应商") || text.startsWith("/供应商 "))) {
             try { replyText(instanceId, openId, chatType, chatId, supplierWorkflows.getObject().feishuReply(instanceId, openId, text)); }
             catch (IllegalArgumentException ex) { replyText(instanceId, openId, chatType, chatId, "待办处理失败：" + ex.getMessage()); }
             return;
@@ -538,24 +607,27 @@ public class FeishuBotService {
 
         // 权限检查：允许的 openId 或实例配置的 openId；未绑定实例的 p2p 首聊自动绑定发送者并放行本轮
         // （S1，11-17-unblock-instance-chat：打破"唯一写入口被权限判定挡死"的出厂死锁；群聊不自动绑定）
-        AccessDecision access = decideAccess(ALLOWED_OPEN_IDS, instance.getAuthorizedOpenId(), openId, chatType);
-        if (access == AccessDecision.AUTO_BIND) {
-            access = autoBindFirstPrivateChatter(instance, openId) ? AccessDecision.ALLOW : AccessDecision.DENY;
-        }
-        if (access != AccessDecision.ALLOW) {
-            log.info("[Chat][{}] 权限拒止: openId={}, chatType={}, 实例绑定={}", instanceId, openId, chatType,
-                    preview(instance.getAuthorizedOpenId(), 40));
-            replyText(instanceId, openId, chatType, chatId, "⛔ 无权访问此机器人。");
-            return;
-        }
+        // 12-09-router：Router 代答的准入=decideRouterGate 的"@到yixi"本身，整体跳过 S1 判定与欢迎语
+        if (!routerAsk) {
+            AccessDecision access = decideAccess(ALLOWED_OPEN_IDS, instance.getAuthorizedOpenId(), openId, chatType);
+            if (access == AccessDecision.AUTO_BIND) {
+                access = autoBindFirstPrivateChatter(instance, openId) ? AccessDecision.ALLOW : AccessDecision.DENY;
+            }
+            if (access != AccessDecision.ALLOW) {
+                log.info("[Chat][{}] 权限拒止: openId={}, chatType={}, 实例绑定={}", instanceId, openId, chatType,
+                        preview(instance.getAuthorizedOpenId(), 40));
+                replyText(instanceId, openId, chatType, chatId, "⛔ 无权访问此机器人。");
+                return;
+            }
 
-        // 首次消息推送欢迎
-        String greetKey = instanceId + ":" + openId;
-        if (!greetedUsers.contains(greetKey)) {
-            greetedUsers.add(greetKey);
-            Mode mode = loadMode(openId, instance);
-            String modeLabel = mode == Mode.CHAT ? "🤖 Claude 对话模式" : "🖥️ Shell 模式";
-            replyText(instanceId, openId, chatType, chatId, "当前模式: " + modeLabel + "\n输入 /shell 或 /chat 切换模式");
+            // 首次消息推送欢迎
+            String greetKey = instanceId + ":" + openId;
+            if (!greetedUsers.contains(greetKey)) {
+                greetedUsers.add(greetKey);
+                Mode mode = loadMode(openId, instance);
+                String modeLabel = mode == Mode.CHAT ? "🤖 Claude 对话模式" : "🖥️ Shell 模式";
+                replyText(instanceId, openId, chatType, chatId, "当前模式: " + modeLabel + "\n输入 /shell 或 /chat 切换模式");
+            }
         }
 
         // 提前准备实例配置（命令处理如 /new 也需要正确的目录）
@@ -565,7 +637,7 @@ public class FeishuBotService {
         String model = instance.getClaudeModel();
         if (model == null) model = "";
 
-        if (isText && text.startsWith("/")) {
+        if (isText && !routerAsk && text.startsWith("/")) {
             try {
                 if (handleCommand(instanceId, openId, chatType, chatId, text, instance, dir, model)) return;
             } catch (Exception e) {
@@ -612,8 +684,29 @@ public class FeishuBotService {
             log.info("[Chat][{}] 调用 Claude: openId={}, dir={}, model={}, 图片={}张",
                     instance.getName(), openId, dir, model, images.size());
             // ②a 供应商知识库指针：拼在用户文本之后（图片消息则拼在说明文案之后），Shell/命令分支不经过这里
-            String finalText = composePointers(buildSupplierPointers(instanceId), text);
+            String finalText = composePointers(buildSupplierPointers(instanceId), routerAsk
+                    ? "〔Router 代答〕有人在群里 @ 了 yixi，你正以 yixi 的账号代答：回答直接发回本群，"
+                    + "口语化自包含、可独立阅读，不要要求对方私聊或补充无法获取的上下文。\n问题：" + text : text);
             try {
+                // 12-09-router：代答不走流式卡片（卡片是机器人身份）——等终局文本后以**yixi账号**
+                // 引用回复原提问，结尾固定缀"（ai自动回复）"（用户 12-09 原话）。用户身份发不出去
+                // （lark-cli 未登录/refresh 过期）→ 机器人身份兜底送达 + 卡点提示，回答绝不了空。
+                if (routerAsk) {
+                    String reply = claudeCodeService.chat(instanceId, openId, finalText, images, dir, model, TurnListener.NOOP);
+                    String body = (reply == null || reply.isBlank()) ? "这条问题我暂时没生成回复，换个说法再问下？"
+                            : reply.strip() + "\n\n（ai自动回复）";
+                    LarkUserSend.Result r = LarkUserSend.replyMarkdown(messageId, body);
+                    if (r.ok()) {
+                        log.info("[Router][{}] 已以 yixi 账号代答（{}字）", instance.getName(), body.length());
+                    } else {
+                        log.warn("[Router][{}] 用户身份发送失败(可能未登录)，机器人兜底: {}", instance.getName(), r.brief());
+                        replyText(instanceId, openId, chatType, chatId, r.needLogin()
+                                ? body + "\n\n⏸ " + r.brief() + "——本条暂以机器人身份送达" : body);
+                    }
+                    saveChatMessage(instanceId, openId, "bot", reply, chatType);
+                    skillHookService.onTurnCompleted(instanceId, text, reply);
+                    return;
+                }
                 // 流式卡片控制器：CardKit 原地增量更新，完成判定由协议 result 事件驱动（零等待）
                 boolean isGroup = "group".equals(chatType);
                 StreamingCardController controller = new StreamingCardController(

@@ -63,6 +63,26 @@ public class BotInstance {
     @Column(name = "wiki_codes", length = 2000)
     private String wikiCodes = "";
 
+    /**
+     * Router 模式（12-09-router）：该行是「公共 AI 入口」机器人，由 /api/router 页面独管，
+     * 不出现在实例管理列表。触发语义（12-09 用户定稿）：群里有人 @yixi → 代答；
+     * 别人私聊 yixi 且正文以 "/ai" 开头 → 代答（RouterDmPoller 以用户身份轮询发现）。
+     * 代答一律以 yixi 账号发送（lark-cli user 身份），结尾缀"（ai自动回复）"。
+     */
+    @Column(name = "router_mode")
+    private boolean routerMode = false;
+
+    /** yixi 本人的 open_id（ou_…）：群消息 @ 到他、或私聊他带 /ai，都由 Router 代答 */
+    @Column(name = "router_owner_open_id", length = 64)
+    private String routerOwnerOpenId = "";
+
+    /**
+     * 允许「@所有人 也代答」的群白名单（oc_… 逗号分隔，12-09 用户需求）：
+     * 大群 @所有人 默认绝不自动回（防轰炸）；只有列在这里的会话，@all 才触发代答。
+     */
+    @Column(name = "router_all_chat_ids", length = 2000)
+    private String routerAllChatIds = "";
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
@@ -115,6 +135,15 @@ public class BotInstance {
 
     public String getWikiCodes() { return wikiCodes == null ? "" : wikiCodes; }
     public void setWikiCodes(String wikiCodes) { this.wikiCodes = wikiCodes; }
+
+    public boolean isRouterMode() { return routerMode; }
+    public void setRouterMode(boolean routerMode) { this.routerMode = routerMode; }
+
+    public String getRouterOwnerOpenId() { return routerOwnerOpenId == null ? "" : routerOwnerOpenId; }
+    public void setRouterOwnerOpenId(String routerOwnerOpenId) { this.routerOwnerOpenId = routerOwnerOpenId; }
+
+    public String getRouterAllChatIds() { return routerAllChatIds == null ? "" : routerAllChatIds; }
+    public void setRouterAllChatIds(String routerAllChatIds) { this.routerAllChatIds = routerAllChatIds; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

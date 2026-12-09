@@ -150,4 +150,42 @@ class FeishuBotAccessTest {
         assertFalse(service().autoBindFirstPrivateChatter(instance(""), FIRST));
         verify(instanceRepo, never()).save(any());
     }
+
+    // ===== 12-09-router：群代答门禁（纯函数全分支，含 @所有人 白名单收紧） =====
+
+    @Test
+    void routerGateDirectOwnerMentionPassesAnywhere() {
+        var ok = FeishuBotService.decideRouterGate("ou_yixi", Set.of("ou_yixi", "ou_bot"), "user",
+                "帮我查下订单", "oc_any", Set.of());
+        assertTrue(ok.pass());
+        assertEquals("帮我查下订单", ok.query());
+    }
+
+    @Test
+    void routerGateMentionsAllOnlyPassesInWhitelistedChat() {
+        // 大群 @所有人：不在白名单 → 绝不回（用户核心担忧：防 yixi 账号轰炸所有群）
+        assertFalse(FeishuBotService.decideRouterGate("ou_yixi", Set.of("ou_yixi"), "user",
+                "@_all 谁来测下接口", "oc_big_group", Set.of("oc_small_team")).pass());
+        // 白名单群 @所有人 → 回，且 query 剥掉 @_all 占位
+        var ok = FeishuBotService.decideRouterGate("ou_yixi", Set.of(), "user",
+                "@_all 谁来测下接口", "oc_small_team", Set.of("oc_small_team"));
+        assertTrue(ok.pass());
+        assertEquals("谁来测下接口", ok.query());
+        // 白名单群 @所有人 但即使 owner 被展开也走白名单判定（上面第一条已证明不受 owner 影响）
+    }
+
+    @Test
+    void routerGateSkipsQuietly() {
+        // 未@yixi 且非@所有人
+        assertFalse(FeishuBotService.decideRouterGate("ou_yixi", Set.of("ou_someone"), "user", "在吗", "oc_x", Set.of()).pass());
+        // 发送方是机器人（防互刷）
+        assertFalse(FeishuBotService.decideRouterGate("ou_yixi", Set.of("ou_yixi"), "app", "问题", "oc_x", Set.of()).pass());
+        // 裸@无正文 / 裸@所有人无正文
+        assertFalse(FeishuBotService.decideRouterGate("ou_yixi", Set.of("ou_yixi"), "user", "   ", "oc_x", Set.of()).pass());
+        assertFalse(FeishuBotService.decideRouterGate("ou_yixi", Set.of(), "user", "@_all   ", "oc_x", Set.of("oc_x")).pass());
+        // 未配置 owner（fail-closed）
+        assertFalse(FeishuBotService.decideRouterGate("", Set.of("ou_yixi"), "user", "问题", "oc_x", Set.of()).pass());
+        // 空 mentions 非@all 不误答
+        assertFalse(FeishuBotService.decideRouterGate("ou_yixi", Set.of(), "user", "问题", "oc_x", Set.of()).pass());
+    }
 }

@@ -1,0 +1,159 @@
+package com.lark.oapi.sample.ws.service;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * lark-cli 用户身份代发消息（12-09-router）：Router 的回复要"以yixi账号出现在会话里"，
+ * 唯一通道 = lark-cli 已维护的 user_access_token（自动续期）。
+ *
+ * <p>通道纪律（12-02/12-03 两次现网教训固化）：绝不走 cmd.exe /c——AI 回复正文里
+ * & / % 换行 引号 什么都有；node.exe 直调 @larksuite/cli/scripts/run.js，argv 数组原样传。
+ * 命令构造是纯函数（{@link #replyArgs}/{@link #sendArgs}），单测逐字断言 argv——
+ * 补上 12-02 评审点名的"参数数组无断言"缺口。
+ */
+public final class LarkUserSend {
+
+    private LarkUserSend() {}
+
+    /** ok=已以用户身份送达；needLogin=身份失效需 auth login；否则 FAILED（brief 带原因） */
+    public record Result(boolean ok, boolean needLogin, String brief) {
+        static Result done() { return new Result(true, false, ""); }
+        static Result login() { return new Result(false, true,
+                "⏸ lark-cli 用户身份未登录或已过期：在服务器执行 `lark-cli auth login` 重新授权。"); }
+        static Result fail(String why) { return new Result(false, false, why); }
+    }
+
+    /** 引用回复某条消息（reply 形态，会话里显示为对原消息的回复，发送者=yixi账号） */
+    public static List<String> replyArgs(String messageId, String markdown) {
+        if (messageId == null || !messageId.matches("om_[A-Za-z0-9_-]{4,64}"))
+            throw new IllegalArgumentException("非法飞书消息 id，拒绝代发: " + messageId);
+        List<String> a = new ArrayList<>();
+        a.add("im"); a.add("+messages-reply"); a.add("--message-id"); a.add(messageId);
+        a.add("--markdown"); a.add(markdown == null ? "" : markdown);
+        a.add("--as"); a.add("user"); a.add("--format"); a.add("json");
+        return a;
+    }
+
+    /** p2p 直发某 open_id（Router 页"发测试消息"用） */
+    public static List<String> sendArgs(String userOpenId, String text) {
+        if (userOpenId == null || !userOpenId.matches("ou_[A-Za-z0-9]{8,64}"))
+            throw new IllegalArgumentException("非法 open_id: " + userOpenId);
+        List<String> a = new ArrayList<>();
+        a.add("im"); a.add("+messages-send"); a.add("--user-id"); a.add(userOpenId);
+        a.add("--text"); a.add(text == null ? "" : text);
+        a.add("--as"); a.add("user"); a.add("--format"); a.add("json");
+        return a;
+    }
+
+    /** lark-cli JSON 输出分类（stdout 空白看 stderr——12-02 实测失败 JSON 在 stderr） */
+    static Result classify(String stdout, String stderr, int exit) {
+        String src = stdout != null && !stdout.isBlank() ? stdout : (stderr == null ? "" : stderr);
+        if (src.isBlank()) return exit == 0 ? Result.done() : Result.fail("lark-cli 无任何输出（exit=" + exit + "）");
+        try {
+            JsonObject o = JsonParser.parseString(src).getAsJsonObject();
+            if (o.has("ok") && o.get("ok").isJsonPrimitive() && o.get("ok").getAsBoolean()) return Result.done();
+            JsonObject err = o.has("error") && o.get("error").isJsonObject() ? o.getAsJsonObject("error") : null;
+            String type = err != null && err.has("type") && err.get("type").isJsonPrimitive() ? err.get("type").getAsString() : "";
+            String msg = err != null && err.has("message") && err.get("message").isJsonPrimitive() ? err.get("message").getAsString() : brief(src);
+            if ("authentication".equalsIgnoreCase(type) || msg.toLowerCase().contains("login")
+                    || msg.toLowerCase().contains("token") || msg.contains("未登录")) return Result.login();
+            if (err != null) return Result.fail("lark-cli: " + brief(type + " " + msg));
+            // 无 error 字段但 ok 非 true：按 exit 码兜底
+            return exit == 0 ? Result.done() : Result.fail("lark-cli exit=" + exit + " 且无 ok 标记: " + brief(src));
+        } catch (Exception e) {
+            return Result.fail("lark-cli 输出无法解析（exit=" + exit + "）: " + brief(src));
+        }
+    }
+
+    private static String brief(String s) {
+        if (s == null) return "";
+        String t = s.strip().replaceAll("\\s+", " ");
+        return t.length() > 180 ? t.substring(0, 180) + "…" : t;
+    }
+
+    private static volatile String cachedEntry;
+
+    /** PATH 目录扫 node_modules/@larksuite/cli/scripts/run.js（npm 全局前缀），结果缓存；空串=已探测不存在 */
+    static String cliEntry() {
+        String hit = cachedEntry;
+        if (hit != null) return hit.isEmpty() ? null : hit;
+        String found = "";
+        String path = System.getenv("PATH");
+        if (path != null) {
+            for (String dir : path.split(File.pathSeparator)) {
+                if (dir.isBlank()) continue;
+                File f = new File(dir, "node_modules" + File.separator + "@larksuite"
+                        + File.separator + "cli" + File.separator + "scripts" + File.separator + "run.js");
+                if (f.isFile()) { found = f.getAbsolutePath(); break; }
+            }
+        }
+        cachedEntry = found;
+        return found.isEmpty() ? null : found;
+    }
+
+    public static Result replyMarkdown(String messageId, String markdown) {
+        try { return runCli(replyArgs(messageId, markdown), 45); }
+        catch (IllegalArgumentException e) { return Result.fail(e.getMessage()); }
+    }
+
+    public static Result sendText(String userOpenId, String text) {
+        try { return runCli(sendArgs(userOpenId, text), 45); }
+        catch (IllegalArgumentException e) { return Result.fail(e.getMessage()); }
+    }
+
+    /** 原始 CLI 执行（12-09-router 私聊轮询复用）：返回三件套由调用方解析 JSON */
+    public record CliResult(String stdout, String stderr, int exit) {}
+
+    public static CliResult run(List<String> args, int timeoutSec) throws IOException {
+        String entry = cliEntry();
+        if (entry == null) throw new IOException("未找到 lark-cli（node_modules/@larksuite/cli/scripts/run.js 不在 PATH 覆盖范围内）");
+        List<String> cmd = new ArrayList<>();
+        cmd.add("node");
+        cmd.add(entry);
+        cmd.addAll(args);
+        Process p = new ProcessBuilder(cmd).start();
+        StringBuilder so = new StringBuilder(), se = new StringBuilder();
+        Thread r1 = BlockingIoThreads.start("lark-cli-out", () -> drain(p.getInputStream(), so));
+        Thread r2 = BlockingIoThreads.start("lark-cli-err", () -> drain(p.getErrorStream(), se));
+        try {
+            if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                TerminalSession.killDescendants(p);
+                p.destroyForcibly();
+                throw new IOException("lark-cli 执行超时（" + timeoutSec + "s）");
+            }
+            r1.join(3000); r2.join(3000);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            TerminalSession.killDescendants(p);
+            p.destroyForcibly();
+            throw new IOException("lark-cli 执行被中断");
+        }
+        return new CliResult(so.toString(), se.toString(), p.exitValue());
+    }
+
+    private static Result runCli(List<String> args, int timeoutSec) {
+        try {
+            CliResult r = run(args, timeoutSec);
+            return classify(r.stdout(), r.stderr(), r.exit());
+        } catch (IOException e) {
+            return Result.fail("lark-cli 进程失败: " + brief(e.getMessage()));
+        }
+    }
+
+    private static void drain(InputStream in, StringBuilder sink) {
+        try (InputStream s = in) {
+            byte[] all = s.readAllBytes();
+            synchronized (sink) { sink.append(new String(all, StandardCharsets.UTF_8)); }
+        } catch (IOException ignored) {}
+    }
+}

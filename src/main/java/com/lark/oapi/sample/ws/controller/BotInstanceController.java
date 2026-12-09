@@ -69,6 +69,7 @@ public class BotInstanceController {
     @GetMapping
     public List<BotInstanceDTO> list() {
         return instanceRepo.findAll().stream()
+                .filter(e -> !e.isRouterMode())   // 12-09-router：Router 行由 /router 页独管，不出现在实例管理
                 .map(e -> BotInstanceDTO.fromEntity(e, true))
                 .collect(Collectors.toList());
     }
