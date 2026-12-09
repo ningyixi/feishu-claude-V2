@@ -112,7 +112,8 @@ public final class LarkUserSend {
         String hit = cachedAuthOpenId;
         if (hit != null) return hit;
         try {
-            CliResult r = run(List.of("auth", "status", "--format", "json"), 20);
+            // auth status 不接受 --format（会 invalid_argument，12-09 实测），本身默认输出 JSON
+            CliResult r = run(List.of("auth", "status"), 20);
             String id = parseAuthOpenId(r.stdout());
             if (!id.isEmpty()) { cachedAuthOpenId = id; return id; }
         } catch (Exception ignored) {}
