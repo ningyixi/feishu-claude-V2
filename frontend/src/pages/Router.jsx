@@ -29,6 +29,9 @@ export default function Router() {
   const [toast, setToast] = useState(null)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [simQ, setSimQ] = useState('')
+  const [simming, setSimming] = useState(false)
+  const [simAnswer, setSimAnswer] = useState('')
 
   const say = (m) => { setToast(m); setTimeout(() => setToast(null), 3200) }
 
@@ -99,6 +102,17 @@ export default function Router() {
       say('✅ 已保存并切换连接')
       await load()
     } catch (e) { say('⛔ ' + e.message, 'error') } finally { setSaving(false) }
+  }
+
+  async function simulateAsk() {
+    const q = simQ.trim()
+    if (!q || simming) return
+    setSimming(true)
+    try {
+      const d = await (await fetch('/api/router/simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: q }) })).json()
+      if (d.ok) { setSimAnswer(d.answer || ''); say('✅ 模拟完成——去你的飞书私聊看带🧪的答案') }
+      else say('⛔ ' + (d.brief || '模拟失败'))
+    } catch (e) { say('⛔ ' + e.message) } finally { setSimming(false) }
   }
 
   async function testMsg() {
@@ -180,6 +194,21 @@ export default function Router() {
           {dirty && <button className="btn" data-router-discard onClick={discardDraft}>丢弃草稿</button>}
           {form.exists && <button className="btn" onClick={testMsg} disabled={testing}>📨 自测私聊链路</button>}
         </div>
+      </div>
+
+      <div className="card" style={{ padding: '14px 20px', marginTop: 14 }}>
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>🧪 没有第二个真人？模拟"别人"提问</div>
+        <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 10 }}>
+          跳过消息发现环节，问题直接走完整代答链（Claude → 格式化 → 以你的账号发到你的私聊，带🧪标注）。复杂问题可能要转一两分钟。
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input className="form-input" data-router-simq style={{ flex: 1 }} placeholder='模拟提问，如：帮我查下 Yoyo 的取消政策'
+            value={simQ} onChange={e => setSimQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && simulateAsk()} />
+          <button className="btn btn-primary" data-router-sim onClick={simulateAsk} disabled={simming || !simQ.trim()}>
+            {simming ? '代答运行中…' : '模拟'}
+          </button>
+        </div>
+        {simAnswer && <pre data-router-simout style={{ marginTop: 10, fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'rgba(0,0,0,.04)', padding: 10, borderRadius: 8 }}>{simAnswer}</pre>}
       </div>
 
       {form.exists && (

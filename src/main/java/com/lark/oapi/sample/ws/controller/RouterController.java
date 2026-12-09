@@ -146,6 +146,26 @@ public class RouterController {
         return ResponseEntity.ok(out);
     }
 
+    /**
+     * 模拟"别人发我 /ai"（12-09）：没有第二个真人账号时验证完整代答链——
+     * 问题直接进 Claude，答案以你的账号发到你自己私聊（带🧪模拟标注）。同步执行，复杂问题可能转一两分钟。
+     */
+    @PostMapping("/simulate")
+    public ResponseEntity<?> simulate(@RequestBody String rawBody) {
+        String q;
+        try { q = JsonParser.parseString(rawBody).getAsJsonObject().get("text").getAsString(); }
+        catch (Exception e) { return err("body 需为 {\"text\":\"模拟提问\"}"); }
+        try {
+            String answer = dmPoller.simulate(q);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("answer", answer);
+            return ResponseEntity.ok(out);
+        } catch (Exception e) {
+            return ResponseEntity.ok(Map.of("ok", false, "brief", String.valueOf(e.getMessage())));
+        }
+    }
+
     private ResponseEntity<String> err(String msg) {
         return ResponseEntity.status(400).body("{\"error\":\"" + msg.replace("\"", "'") + "\"}");
     }

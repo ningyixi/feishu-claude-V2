@@ -236,6 +236,34 @@ public class RouterDmPoller {
         }
     }
 
+    /**
+     * 模拟代答（12-09 "找不到别人"调试）：跳过消息发现环节，用给定问题走完整代答链
+     * （Claude 执行 → 格式化后缀 → 以用户身份发到 yixi 自己的私聊，带【模拟】标注防混淆）。
+     * 返回最终正文；失败抛 IllegalStateException。
+     */
+    public String simulate(String question) {
+        BotInstance router = currentRouter();
+        if (router == null) throw new IllegalStateException("尚未配置 Router");
+        if (question == null || question.isBlank()) throw new IllegalStateException("问题不能为空");
+        String dir = router.getClaudeWorkingDir().isBlank() ? router.getShellWorkingDir() : router.getClaudeWorkingDir();
+        String prompt = "〔Router 代答模拟调试〕以下是模拟\"别人私聊 yixi 发来的 /ai 提问\"，"
+                + "请以 yixi 的身份与口吻正常作答，内容自包含。\n问题：" + question.strip();
+        String reply = claude.chatInLane("router-simulate", router.getId(), prompt,
+                dir, router.getClaudeModel(), TurnListener.NOOP);
+        String body = "🧪【模拟提问】" + question.strip() + "\n\n"
+                + (reply == null || reply.isBlank() ? "（本轮无回复）" : reply.strip()) + "\n\n（ai自动回复）";
+        String self = larkSelfId.get();
+        if (self != null && !self.isBlank()) {
+            LarkUserSend.Result r = LarkUserSend.sendText(self, body);
+            if (!r.ok()) throw new IllegalStateException("模拟答案已生成但发送失败: " + r.brief());
+        } else {
+            throw new IllegalStateException("模拟答案已生成，但 lark-cli 用户身份不可用，无法送达私聊");
+        }
+        processedTotal++;
+        log.info("[RouterDm] 模拟代答完成（{}字）", body.length());
+        return body;
+    }
+
     BotInstance currentRouter() {
         return instances.findAll().stream().filter(BotInstance::isRouterMode)
                 .max(Comparator.comparing(BotInstance::getId)).orElse(null);
