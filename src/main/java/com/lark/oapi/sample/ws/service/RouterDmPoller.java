@@ -102,6 +102,11 @@ public class RouterDmPoller {
      * 不做 seen/新鲜度过滤（那是轮询器状态），本函数保持无状态可测。
      */
     static List<DmAsk> parseAiRequests(String chatId, String messagesJson, String ownerOpenId) {
+        return parseAiRequests(chatId, messagesJson, ownerOpenId, new ArrayList<>());
+    }
+
+    /** selfAiHits 收集"主人自己发的/ai"消息 id（调用侧记日志用，防误测时无线索） */
+    static List<DmAsk> parseAiRequests(String chatId, String messagesJson, String ownerOpenId, List<String> selfAiHits) {
         List<DmAsk> out = new ArrayList<>();
         try {
             JsonElement ms = JsonParser.parseString(messagesJson).getAsJsonObject().getAsJsonObject("data").get("messages");
@@ -121,6 +126,7 @@ public class RouterDmPoller {
                 if (body == null) continue;
                 String t = body.strip();
                 if (!t.startsWith("/ai")) continue;
+                if (sid.equals(ownerOpenId)) selfAiHits.add(msgId);   // 自己发来的/ai：排除是设计，但要留痕可查
                 String q = t.substring(3).strip();
                 out.add(new DmAsk(chatId, msgId, sid, q));
             }
@@ -171,7 +177,10 @@ public class RouterDmPoller {
                 if (sent >= CHATS_PER_ROUND) break;
                 sent++;
                 String json = cli.apply(messagesArgs(chatId), 30);
-                List<DmAsk> asks = parseAiRequests(chatId, json, self);
+                List<String> selfAi = new ArrayList<>();
+                List<DmAsk> asks = parseAiRequests(chatId, json, self, selfAi);
+                for (String mid : selfAi)
+                    log.info("[RouterDm] 跳过自测消息（发送者是你本人，防回声是设计；测\"别人\"请用🧪模拟或第二账号）: {}", mid);
                 if (!seen.containsKey("chat-seeded:" + chatId)) {
                     seen.put("chat-seeded:" + chatId, true);
                     for (DmAsk a : asks) seen.put(a.msgId(), true);   // 首扫：只登记不回答（不考古、重启不双发）

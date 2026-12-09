@@ -95,10 +95,11 @@ class RouterDmPollerTest {
         assertEquals(List.of("im", "+chat-list", "--types=p2p", "--as", "user", "--format", "json"),
                 RouterDmPoller.chatListArgs());
         assertTrue(RouterDmPoller.messagesArgs("oc_1").contains("oc_1"));
-        // LarkUserSend 的 argv 逐字断言（12-02 评审点名的缺口在这里补上）
+        // 12-09 argv 换行截断修复：正文走 --content JSON（Gson 转义后 argv 里无真换行，
+        // Windows Java→node 传参会在真换行处截断——--text/--markdown 裸文本形态已废弃）
         var ra = LarkUserSend.replyArgs("om_ab12_34-56", "正文 & %VAR% <br>\n多行");
         assertEquals(List.of("im", "+messages-reply", "--message-id", "om_ab12_34-56",
-                "--markdown", "正文 & %VAR% <br>\n多行", "--as", "user", "--format", "json"), ra);
+                "--content", "{\"text\":\"正文 & %VAR% <br>\\n多行\"}", "--as", "user", "--format", "json"), ra);
         assertThrows(IllegalArgumentException.class, () -> LarkUserSend.replyArgs("bad id; rm -rf", "x"));
         assertThrows(IllegalArgumentException.class, () -> LarkUserSend.sendArgs("evil", "x"));
     }

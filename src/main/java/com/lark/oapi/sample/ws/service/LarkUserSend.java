@@ -33,24 +33,37 @@ public final class LarkUserSend {
         static Result fail(String why) { return new Result(false, false, why); }
     }
 
+    /**
+     * 多行文本必须走 --content 的 JSON 形态，不能用 --text/--markdown 传裸文本——
+     * Windows 上 Java ProcessBuilder→node 的 argv 会在**真换行处截断参数**
+     * （12-09 现网：代答消息只剩第一行；JSON 里换行是字面 
+ 两字符，argv 安全，
+     * 飞书侧已实测完整还原多行渲染）。
+     */
+    static String textContentJson(String text) {
+        JsonObject o = new JsonObject();
+        o.addProperty("text", text == null ? "" : text);
+        return o.toString();   // Gson 负责把换行/引号/unicode 全部转义
+    }
+
     /** 引用回复某条消息（reply 形态，会话里显示为对原消息的回复，发送者=yixi账号） */
-    public static List<String> replyArgs(String messageId, String markdown) {
+    public static List<String> replyArgs(String messageId, String text) {
         if (messageId == null || !messageId.matches("om_[A-Za-z0-9_-]{4,64}"))
             throw new IllegalArgumentException("非法飞书消息 id，拒绝代发: " + messageId);
         List<String> a = new ArrayList<>();
         a.add("im"); a.add("+messages-reply"); a.add("--message-id"); a.add(messageId);
-        a.add("--markdown"); a.add(markdown == null ? "" : markdown);
+        a.add("--content"); a.add(textContentJson(text));
         a.add("--as"); a.add("user"); a.add("--format"); a.add("json");
         return a;
     }
 
-    /** p2p 直发某 open_id（Router 页"发测试消息"用） */
+    /** p2p 直发某 open_id（Router 页"发测试消息"/模拟送达用） */
     public static List<String> sendArgs(String userOpenId, String text) {
         if (userOpenId == null || !userOpenId.matches("ou_[A-Za-z0-9]{8,64}"))
             throw new IllegalArgumentException("非法 open_id: " + userOpenId);
         List<String> a = new ArrayList<>();
         a.add("im"); a.add("+messages-send"); a.add("--user-id"); a.add(userOpenId);
-        a.add("--text"); a.add(text == null ? "" : text);
+        a.add("--content"); a.add(textContentJson(text));
         a.add("--as"); a.add("user"); a.add("--format"); a.add("json");
         return a;
     }
