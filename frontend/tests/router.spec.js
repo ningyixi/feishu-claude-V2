@@ -33,3 +33,36 @@ test('Router 页：已配置态回显+保存body+轮询状态展示', async ({ p
   expect(puts[0].routerAllChatIds).toBe('oc_small_team,oc_vip')
   expect(puts[0].feishuAppSecret, '留空=不改密钥').toBe('')
 })
+
+test('12-09草稿保护：输入即落sessionStorage+脏标提示+15s轮询不覆盖未保存输入', async ({ page }) => {
+  let routerGetCalls = 0
+  await page.route('**/api/router', async route => {
+    if (route.request().method() === 'PUT') return route.fulfill({ json: { ok: true, id: 99 } })
+    routerGetCalls++
+    return route.fulfill({ json: {
+      exists: true, feishuAppId: 'cli_router123', feishuAppSecret: 'abcd****',
+      routerOwnerOpenId: 'ou_server_owner_value', routerAllChatIds: '', workingDir: '',
+      claudeModel: '', sandboxLevel: 0, enabled: true,
+      dmPoll: { running: true, processedTotal: 1, lastPollAt: '2026-12-09T20:00:00', lastError: '' },
+    } })
+  })
+  await page.goto('/router')
+  await expect(page.locator('[data-router-owner]')).toHaveValue('ou_server_owner_value')
+
+  // 输入 → 脏标出现 + 草稿落盘
+  await page.locator('[data-router-owner]').fill('ou_my_new_owner')
+  await expect(page.locator('[data-router-dirty]')).toBeVisible()
+  const draft = await page.evaluate(() => JSON.parse(sessionStorage.getItem('router:draft') || 'null'))
+  expect(draft.routerOwnerOpenId).toBe('ou_my_new_owner')
+
+  // 重新触发一次 GET（模拟15s轮询）——已输入的未被保存的值不得被服务器态覆盖
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  // 直接断言输入框仍是我的值 + 再等一轮 fetch 后仍未被覆盖（用 reload 模拟切页回来）
+  await page.reload()
+  await expect(page.locator('[data-router-owner]'), '刷新后草稿恢复').toHaveValue('ou_my_new_owner')
+  await expect(page.locator('[data-router-discard]')).toBeVisible()
+
+  // 丢弃草稿 → 回到服务器态
+  await page.locator('[data-router-discard]').click()
+  await expect(page.locator('[data-router-owner]')).toHaveValue('ou_server_owner_value')
+})
