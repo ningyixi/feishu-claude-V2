@@ -1,13 +1,18 @@
 package com.lark.oapi.sample.ws.service;
 
+import com.google.gson.JsonParser;
 import com.lark.oapi.sample.ws.model.entity.BotInstance;
 import com.lark.oapi.sample.ws.repository.BotInstanceRepository;
 import org.junit.jupiter.api.Test;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -20,8 +25,8 @@ import static org.mockito.Mockito.*;
 class RouterDmPollerTest {
 
     private static final String OWNER = "ou_yixi000000000000000000000001";
-    private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
-    private static final String NOW = LocalDateTime.now().format(TS);
+    private static final Instant START = Instant.parse("2026-12-10T10:00:15Z");
+    private static final String NOW = "2026-12-10 18:00";
 
     // ===== 纯函数 =====
 
@@ -32,8 +37,8 @@ class RouterDmPollerTest {
                   {"chat_id":"oc_human","p2p_target_type":"user","chat_mode":"p2p"},
                   {"chat_id":"oc_bot","p2p_target_type":"bot"},
                   {"chat_id":"bad","p2p_target_type":"user"}]}}""";
-        assertEquals(List.of("oc_human"), RouterDmPoller.parseUserChatIds(json));
-        assertEquals(List.of(), RouterDmPoller.parseUserChatIds("garbage"));
+        assertEquals(List.of("oc_human"), RouterDmPoller.parseUserChatIds(JsonParser.parseString(json).getAsJsonObject()
+                .getAsJsonObject("data").getAsJsonArray("chats")));
     }
 
     @Test
@@ -41,7 +46,7 @@ class RouterDmPollerTest {
         String json = """
                 {"data":{"messages":[
                  {"message_id":"om_ask1","msg_type":"text","create_time":"%s","deleted":false,
-                  "sender":{"id":"ou_asker","id_type":"open_id"},"content":"{\\"text\\":\\"/ai 报价单何时发\\"}"},
+                  "sender":{"id":"ou_asker","id_type":"open_id"},"content":"{\\"text\\":\\"/AI 报价单何时发\\"}"},
                  {"message_id":"om_owner","msg_type":"text","create_time":"%s",
                   "sender":{"id":"%s","id_type":"open_id"},"content":"{\\"text\\":\\"/ai 自己发的\\"}"},
                  {"message_id":"om_plain","msg_type":"text","create_time":"%s",
@@ -52,10 +57,13 @@ class RouterDmPollerTest {
                   "sender":{"id":"ou_asker","id_type":"open_id"},"content":"{\\"text\\":\\"/ai 删掉的\\"}"},
                  {"message_id":"om_bare","msg_type":"text","create_time":"%s",
                   "sender":{"id":"ou_asker","id_type":"open_id"},"content":"{\\"text\\":\\"/ai\\"}"},
+                 {"message_id":"om_agent","msg_type":"text","create_time":"%s",
+                  "sender":{"id":"ou_agent","id_type":"open_id","is_agent":true},"content":"/ai AI 发送的"},
                  {"message_id":"om_img","msg_type":"image","create_time":"%s",
                   "sender":{"id":"ou_asker","id_type":"open_id"},"content":"{\\"image_key\\":\\"img_1\\"}"}
                 ]}}""".formatted(NOW, NOW, OWNER, NOW, NOW, NOW, NOW, NOW, NOW);
-        var asks = RouterDmPoller.parseAiRequests("oc_x", json, OWNER);
+        var asks = RouterDmPoller.parseAiRequests("oc_x", JsonParser.parseString(json).getAsJsonObject()
+                .getAsJsonObject("data").getAsJsonArray("messages"), OWNER);
         assertEquals(2, asks.size(), "只余 正常提问 + 裸口令(用法提示)");
         assertEquals("报价单何时发", asks.get(0).query());
         assertEquals("", asks.get(1).query(), "裸 /ai=空正文哨兵");
@@ -63,13 +71,10 @@ class RouterDmPollerTest {
     }
 
     @Test
-    void extractTextBothShapesAndFreshness() {
+    void extractTextBothShapes() {
         assertEquals("hi", RouterDmPoller.extractText("{\"text\":\"hi\"}"));
         assertEquals("raw", RouterDmPoller.extractText("raw"));
         assertNull(RouterDmPoller.extractText(null));
-        assertTrue(RouterDmPoller.isFresh(NOW));
-        assertFalse(RouterDmPoller.isFresh("2026-01-01 10:00"));
-        assertFalse(RouterDmPoller.isFresh("乱码"));
     }
 
     @Test
@@ -92,9 +97,11 @@ class RouterDmPollerTest {
 
     @Test
     void argvBuilders() {
-        assertEquals(List.of("im", "+chat-list", "--types=p2p", "--as", "user", "--format", "json"),
-                RouterDmPoller.chatListArgs());
-        assertTrue(RouterDmPoller.messagesArgs("oc_1").contains("oc_1"));
+        assertEquals(List.of("im", "+chat-list", "--types=p2p", "--sort", "active_time", "--page-size", "100",
+                "--page-all", "--as", "user", "--format", "json"), RouterDmPoller.chatListArgs());
+        assertEquals(List.of("im", "+chat-messages-list", "--chat-id", "oc_1", "--start", START.toString(),
+                "--order", "asc", "--page-all", "--no-reactions", "--as", "user", "--format", "json"),
+                RouterDmPoller.messagesArgs("oc_1", START));
         // 12-09 argv 换行截断修复：正文走 --content JSON（Gson 转义后 argv 里无真换行，
         // Windows Java→node 传参会在真换行处截断——--text/--markdown 裸文本形态已废弃）
         var ra = LarkUserSend.replyArgs("om_ab12_34-56", "正文 & %VAR% <br>\n多行");
@@ -113,16 +120,17 @@ class RouterDmPollerTest {
         ClaudeCodeService claude = mock(ClaudeCodeService.class);
         when(claude.chatInLane(anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(inv -> { claudePrompts.add(inv.getArgument(2)); return "yixi最近不在，我代他回：周五前发你。"; });
-        RouterDmPoller p = new RouterDmPoller(repo, claude);
+        RouterDmPoller p = new RouterDmPoller(repo, claude, Clock.fixed(START, ZoneOffset.UTC));
+        p.replies = Runnable::run;
         p.larkSelfId = () -> OWNER;   // pollOnce 排除"自己"用 lark 域 id（12-09 cross app 修复）
         String chats = """
                 {"ok":true,"data":{"chats":[{"chat_id":"oc_1","p2p_target_type":"user"}]}}""";
         final int[] msgCalls = {0};
         p.cli = (args, to) -> {
-            if (args.contains("+chat-list")) return chats;
+            if (args.contains("+chat-list")) return ok(chats);
             if (args.contains("+chat-messages-list"))
-                return msgRounds.get(Math.min(msgCalls[0]++, msgRounds.size() - 1));   // 轮次耗尽后重复末轮
-            return "";
+                return ok(msgRounds.get(Math.min(msgCalls[0]++, msgRounds.size() - 1)));   // 轮次耗尽后重复末轮
+            throw new AssertionError(args);
         };
         p.replyFn = (msgId, body) -> { replies.add(new String[]{msgId, body}); return new LarkUserSend.Result(true, false, ""); };
         return p;
@@ -140,7 +148,7 @@ class RouterDmPollerTest {
     }
 
     private static String msgs(List<String> ids) {
-        StringBuilder sb = new StringBuilder("{\"data\":{\"messages\":[");
+        StringBuilder sb = new StringBuilder("{\"ok\":true,\"data\":{\"messages\":[");
         for (String id : ids) {
             sb.append("{\"message_id\":\"").append(id).append("\",\"msg_type\":\"text\",\"create_time\":\"")
               .append(NOW).append("\",\"sender\":{\"id\":\"ou_asker\",\"id_type\":\"open_id\"},")
@@ -150,20 +158,88 @@ class RouterDmPollerTest {
         return sb.append("]}}").toString();
     }
 
+    private static LarkUserSend.CliResult ok(String json) {
+        return new LarkUserSend.CliResult(json, "", 0);
+    }
+
     @Test
-    void firstScanSeedsOnlyThenNewMessagesAnsweredOnce() {
-        // 第1轮：存在 om_old → 只种子化不回答；第2轮：新消息 om_new → 回答一次；第3轮：同消息不再回答
-        List<String> rounds = List.of(msgs(List.of("om_old")), msgs(List.of("om_new", "om_old")));
+    void firstScanAnswersNewChatAndNextScanDeduplicates() {
         List<String[]> replies = new ArrayList<>();
         List<String> prompts = new ArrayList<>();
-        RouterDmPoller p = harness(rounds, replies, prompts, routerOn());
-        // harness 的按次回放只支持两轮内容；第三轮复用第二轮 → seen 应挡住重发
-        assertEquals(0, p.pollOnce(), "首扫必须只登记");
-        assertEquals(1, p.pollOnce(), "第二轮新提问回答一次");
-        assertEquals(0, p.pollOnce(), "同一 message_id 永不再答（至多一次）");
+        var p = harness(List.of(msgs(List.of("om_first"))), replies, prompts, routerOn());
+        var cli = p.cli;
+        p.cli = (args, timeout) -> {
+            if (args.contains("+chat-messages-list")) {
+                assertEquals(START.toString(), args.get(args.indexOf("--start") + 1));
+            }
+            return cli.run(args, timeout);
+        };
+        assertEquals(1, p.pollOnce());
+        assertEquals(0, p.pollOnce());
         assertEquals(1, replies.size());
-        assertTrue(replies.get(0)[1].endsWith("（ai自动回复）"), "固定后缀");
-        assertTrue(prompts.get(0).contains("yixi 的身份"), "代答指令在场");
+        assertTrue(replies.getFirst()[1].endsWith("（ai自动回复）"));
+        assertTrue(prompts.getFirst().contains("yixi 的身份"));
+    }
+
+    @Test
+    void rotatesPastFirstEightChats() {
+        var p = harness(List.of(), new ArrayList<>(), new ArrayList<>(), routerOn());
+        var chatList = IntStream.range(0, 12)
+                .mapToObj(i -> "{\"chat_id\":\"oc_" + i + "\",\"p2p_target_type\":\"user\"}")
+                .collect(Collectors.joining(",", "{\"ok\":true,\"data\":{\"chats\":[", "]}}"));
+        List<String> scanned = new ArrayList<>();
+        p.cli = (args, timeout) -> {
+            if (args.contains("+chat-list")) return ok(chatList);
+            scanned.add(args.get(args.indexOf("--chat-id") + 1));
+            return ok(msgs(List.of()));
+        };
+        p.pollOnce();
+        assertEquals(List.of("oc_0", "oc_1", "oc_2", "oc_3", "oc_4", "oc_5", "oc_6", "oc_7"), scanned);
+        scanned.clear();
+        p.pollOnce();
+        assertEquals(List.of("oc_0", "oc_1", "oc_2", "oc_3", "oc_8", "oc_9", "oc_10", "oc_11"), scanned);
+    }
+
+    @Test
+    void scanAndReplyFailuresRemainVisible() {
+        var p = harness(List.of(msgs(List.of("om_failed"))), new ArrayList<>(), new ArrayList<>(), routerOn());
+        var cli = p.cli;
+        p.cli = (args, timeout) -> new LarkUserSend.CliResult("", """
+                {"ok":false,"error":{"type":"permission","message":"missing im scope"}}
+                """, 1);
+        assertEquals(0, p.pollOnce());
+        assertTrue(p.status().get("lastError").toString().contains("missing im scope"));
+        assertEquals("", p.status().get("lastPollAt"));
+
+        p.cli = cli;
+        p.replyFn = (id, body) -> LarkUserSend.Result.fail("reply blocked");
+        assertEquals(1, p.pollOnce());
+        var err = p.status().get("lastError").toString();
+        assertTrue(err.contains("reply blocked"));
+        assertFalse(err.contains("missing im scope"));
+        assertEquals(0, p.pollOnce());
+        assertEquals(err, p.status().get("lastError"));
+        assertEquals(0, p.status().get("processedTotal"));
+    }
+
+    @Test
+    void queueRejectionLeavesMessageAvailableForNextScan() {
+        List<String[]> replies = new ArrayList<>();
+        var p = harness(List.of(msgs(List.of("om_first"))), replies, new ArrayList<>(), routerOn());
+        p.replies = task -> { throw new RejectedExecutionException(); };
+        assertEquals(0, p.pollOnce());
+        assertTrue(replies.isEmpty());
+        p.replies = Runnable::run;
+        assertEquals(1, p.pollOnce());
+        assertEquals(1, replies.size());
+    }
+
+    @Test
+    void cliRequiresAnExplicitSuccessResult() {
+        assertTrue(LarkUserSend.classify("{\"ok\":true}", "", 0).ok());
+        assertFalse(LarkUserSend.classify("{\"ok\":true}", "", 1).ok());
+        assertFalse(LarkUserSend.classify("{\"ok\":false}", "", 0).ok());
+        assertFalse(LarkUserSend.classify("", "", 0).ok());
     }
 
     @Test

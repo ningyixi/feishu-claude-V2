@@ -3,13 +3,13 @@ package com.lark.oapi.sample.ws.service;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
  * 唯一通道 = lark-cli 已维护的 user_access_token（自动续期）。
  *
  * <p>通道纪律（12-02/12-03 两次现网教训固化）：绝不走 cmd.exe /c——AI 回复正文里
- * & / % 换行 引号 什么都有；node.exe 直调 @larksuite/cli/scripts/run.js，argv 数组原样传。
+ * & / % 换行 引号 什么都有；Windows 直调 Node 入口，其他平台通过 PATH 运行 lark-cli。
  * 命令构造是纯函数（{@link #replyArgs}/{@link #sendArgs}），单测逐字断言 argv——
  * 补上 12-02 评审点名的"参数数组无断言"缺口。
  */
@@ -71,20 +71,22 @@ public final class LarkUserSend {
     /** lark-cli JSON 输出分类（stdout 空白看 stderr——12-02 实测失败 JSON 在 stderr） */
     static Result classify(String stdout, String stderr, int exit) {
         String src = stdout != null && !stdout.isBlank() ? stdout : (stderr == null ? "" : stderr);
-        if (src.isBlank()) return exit == 0 ? Result.done() : Result.fail("lark-cli 无任何输出（exit=" + exit + "）");
+        if (src.isBlank()) return Result.fail("lark-cli 无任何输出（exit=" + exit + "）");
         try {
             JsonObject o = JsonParser.parseString(src).getAsJsonObject();
-            if (o.has("ok") && o.get("ok").isJsonPrimitive() && o.get("ok").getAsBoolean()) return Result.done();
+            if (exit == 0 && o.has("ok") && o.get("ok").isJsonPrimitive() && o.get("ok").getAsBoolean()) return Result.done();
             JsonObject err = o.has("error") && o.get("error").isJsonObject() ? o.getAsJsonObject("error") : null;
             String type = err != null && err.has("type") && err.get("type").isJsonPrimitive() ? err.get("type").getAsString() : "";
-            String msg = err != null && err.has("message") && err.get("message").isJsonPrimitive() ? err.get("message").getAsString() : brief(src);
-            if ("authentication".equalsIgnoreCase(type) || msg.toLowerCase().contains("login")
-                    || msg.toLowerCase().contains("token") || msg.contains("未登录")) return Result.login();
+            String msg = err != null && err.has("message") && err.get("message").isJsonPrimitive() ? err.get("message").getAsString() : "";
+            String normalized = msg.toLowerCase(Locale.ROOT);
+            if ("authentication".equalsIgnoreCase(type) || (type.isEmpty()
+                    && (normalized.contains("login") || normalized.contains("token") || msg.contains("未登录")))) {
+                return Result.login();
+            }
             if (err != null) return Result.fail("lark-cli: " + brief(type + " " + msg));
-            // 无 error 字段但 ok 非 true：按 exit 码兜底
-            return exit == 0 ? Result.done() : Result.fail("lark-cli exit=" + exit + " 且无 ok 标记: " + brief(src));
+            return Result.fail("lark-cli 未确认操作成功（exit=" + exit + "）");
         } catch (Exception e) {
-            return Result.fail("lark-cli 输出无法解析（exit=" + exit + "）: " + brief(src));
+            return Result.fail("lark-cli 输出无法解析（exit=" + exit + "）");
         }
     }
 
@@ -96,11 +98,11 @@ public final class LarkUserSend {
 
     private static volatile String cachedEntry;
 
-    /** PATH 目录扫 node_modules/@larksuite/cli/scripts/run.js（npm 全局前缀），结果缓存；空串=已探测不存在 */
+    /** PATH 目录扫 node_modules/@larksuite/cli/scripts/run.js（npm 全局前缀），缓存找到的入口 */
     static String cliEntry() {
         String hit = cachedEntry;
-        if (hit != null) return hit.isEmpty() ? null : hit;
-        String found = "";
+        if (hit != null) return hit;
+        String found = null;
         String path = System.getenv("PATH");
         if (path != null) {
             for (String dir : path.split(File.pathSeparator)) {
@@ -111,10 +113,8 @@ public final class LarkUserSend {
             }
         }
         cachedEntry = found;
-        return found.isEmpty() ? null : found;
+        return found;
     }
-
-    private static volatile String cachedAuthOpenId;
 
     /**
      * 当前 lark-cli 登录用户在 <b>cli 应用作用域</b>下的 open_id（auth status → identities.user.openId）。
@@ -122,15 +122,24 @@ public final class LarkUserSend {
      * 发送目标都必须用这个值——而不是 Router 配置里（机器人应用作用域）的 open_id。
      */
     public static String authUserOpenId() {
-        String hit = cachedAuthOpenId;
-        if (hit != null) return hit;
         try {
-            // auth status 不接受 --format（会 invalid_argument，12-09 实测），本身默认输出 JSON
-            CliResult r = run(List.of("auth", "status"), 20);
-            String id = parseAuthOpenId(r.stdout());
-            if (!id.isEmpty()) { cachedAuthOpenId = id; return id; }
-        } catch (Exception ignored) {}
-        return null;
+            return requireAuthUserOpenId();
+        } catch (IllegalStateException e) {
+            return null;
+        }
+    }
+
+    static String requireAuthUserOpenId() {
+        CliResult result;
+        try {
+            // auth status 默认输出 JSON，且不接受 --format。
+            result = run(List.of("auth", "status"), 20);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法运行 lark-cli：" + brief(e.getMessage()), e);
+        }
+        String id = parseAuthOpenId(result.stdout());
+        if (result.exit() == 0 && !id.isEmpty()) return id;
+        throw new IllegalStateException("lark-cli 用户身份不可用，请在后端运行账号下检查 lark-cli auth status");
     }
 
     /** 纯解析（可单测）：identities.user.openId，缺失/坏 JSON 返回空串 */
@@ -166,7 +175,7 @@ public final class LarkUserSend {
      * RouterDmPollerTest + 现网多行送达双重验证。
      */
     static String winArg(String s) {
-        if (!System.getProperty("os.name", "").toLowerCase().contains("win")) return s;
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) return s;
         final char BS = (char) 92;   // 反斜杠；(char)92 规避源码转义歧义
         final String BS_STR = String.valueOf(BS);
         if (s.indexOf('"') < 0 && s.indexOf(BS) < 0) return s;
@@ -184,12 +193,17 @@ public final class LarkUserSend {
     }
 
     public static CliResult run(List<String> args, int timeoutSec) throws IOException {
-        String entry = cliEntry();
-        if (entry == null) throw new IOException("未找到 lark-cli（node_modules/@larksuite/cli/scripts/run.js 不在 PATH 覆盖范围内）");
         List<String> cmd = new ArrayList<>();
-        cmd.add("node");
-        cmd.add(entry);
-        for (String a : args) cmd.add(winArg(a));   // 12-09：Windows argv 需自行转义引号/反斜杠（JDK 不代劳）
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            String entry = cliEntry();
+            if (entry == null) throw new IOException("未找到 lark-cli 的 Node 入口，请检查后端运行账号的 PATH");
+            cmd.add("node");
+            cmd.add(entry);
+            for (String arg : args) cmd.add(winArg(arg));
+        } else {
+            cmd.add("lark-cli");
+            cmd.addAll(args);
+        }
         Process p = new ProcessBuilder(cmd).start();
         StringBuilder so = new StringBuilder(), se = new StringBuilder();
         Thread r1 = BlockingIoThreads.start("lark-cli-out", () -> drain(p.getInputStream(), so));

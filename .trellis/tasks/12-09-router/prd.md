@@ -76,3 +76,13 @@ router，由它直接把返回消息发到 @我 的那个会话里」。
   （Tomcat 起来 1 秒即退，两次复现）。改 Boolean + isRouterMode()=Boolean.TRUE.equals 归一后
   重启成功：http 稳定、15 实例重连、私聊轮询线程运行。AC2（真实群/私聊端到端）待用户建好机器人后实测。
 - 教训进 spec：本项目无 Flyway，新加 NOT NULL 语义列一律用包装类型（Integer/Boolean）+ null 归一 getter。
+
+## 真实私聊漏答修复（2026-12-10）
+
+- 范围：继续支持其他真人私聊 yixi，以 `/ai` 或 `/AI` 开头触发，在原私聊引用提问并追加「（ai自动回复）」。
+- 读入口：`im +chat-list --types=p2p --sort active_time --page-size 100 --page-all --as user --format json`。分页结果以 `data.chats` 为准，过滤 `p2p_target_type=user` 后，每轮优先扫最活跃的 4 个，其余轮转 4 个。
+- 时间边界：`im +chat-messages-list --chat-id … --start <UTC ISO 8601> --order asc --page-all --no-reactions --as user --format json`。下界为启动时间与过去 10 分钟取较晚者。读取成功以退出码 0、`ok:true` 且 `data.messages` 为数组为准。
+- 错误状态：`GET /api/router` 的 `dmPoll.lastError` 同时保留读取和发送错误。发送进程必须明确确认成功才增加送达计数。队列满时保留下一轮扫描重试资格，已入队的消息按 `message_id` 去重。
+- 验收用例：首次出现的会话有新指令时能回复；重复扫描只回复一次；首批 8 个之外的会话进入轮转；自己、机器人和 AI 代理发来的消息不触发；失败原因可见。
+- 飞书只读实测：返回 111 个 p2p 会话，其中 58 个是人对人；消息列表中 `create_time` 只有分钟精度，`--start` 由 CLI 转成 API 秒级时间戳。空时间窗返回 `messages:[]`，有历史记录的时间窗返回消息。
+- 实现约束：早期的逐会话首扫种子化会吞掉首次提问。使用飞书服务端时间边界和本地消息 ID 去重。Unix 通过 PATH 调用原生 CLI，Windows 保留 Node 入口和参数转义。
