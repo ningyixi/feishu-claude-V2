@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -114,13 +115,18 @@ class RouterDmPollerTest {
     // ===== pollOnce 状态机 =====
 
     private RouterDmPoller harness(List<String> msgRounds, List<String[]> replies,
-                                   List<String> claudePrompts, BotInstance router) {
+                                   List<String> claudePrompts, BotInstance router, BotInstance... targets) {
         BotInstanceRepository repo = mock(BotInstanceRepository.class);
         when(repo.findAll()).thenReturn(router == null ? List.of() : List.of(router));
         ClaudeCodeService claude = mock(ClaudeCodeService.class);
         when(claude.chatInLane(anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(inv -> { claudePrompts.add(inv.getArgument(2)); return "yixi最近不在，我代他回：周五前发你。"; });
-        RouterDmPoller p = new RouterDmPoller(repo, claude, Clock.fixed(START, ZoneOffset.UTC));
+        if (router != null) when(repo.findById(router.getId())).thenReturn(Optional.of(router));
+        for (BotInstance target : targets) {
+            when(repo.findById(target.getId())).thenReturn(Optional.of(target));
+        }
+        RouterDispatchService dispatch = new RouterDispatchService(repo, claude, mock(InstanceKnowledgePointers.class));
+        RouterDmPoller p = new RouterDmPoller(repo, dispatch, Clock.fixed(START, ZoneOffset.UTC));
         p.replies = Runnable::run;
         p.larkSelfId = () -> OWNER;   // pollOnce 排除"自己"用 lark 域 id（12-09 cross app 修复）
         String chats = """
@@ -179,6 +185,24 @@ class RouterDmPollerTest {
         assertEquals(1, replies.size());
         assertTrue(replies.getFirst()[1].endsWith("（ai自动回复）"));
         assertTrue(prompts.getFirst().contains("yixi 的身份"));
+    }
+
+    @Test
+    void selectedInstanceReplyGoesBackToOriginalPrivateMessage() {
+        BotInstance router = routerOn();
+        router.setRouterTargets("7: 采购助手");
+        BotInstance target = new BotInstance();
+        target.setId(7L);
+        target.setClaudeWorkingDir("D:/purchasing");
+        List<String[]> replies = new ArrayList<>();
+        List<String> prompts = new ArrayList<>();
+        String json = msgs(List.of("om_first")).replace("问题-om_first", "[采购助手] 报价进展");
+        var poller = harness(List.of(json), replies, prompts, router, target);
+
+        assertEquals(1, poller.pollOnce());
+        assertEquals("om_first", replies.getFirst()[0]);
+        assertTrue(replies.getFirst()[1].contains("周五前发你"));
+        assertTrue(prompts.getFirst().endsWith("问题：报价进展"));
     }
 
     @Test

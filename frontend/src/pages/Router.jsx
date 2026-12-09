@@ -15,7 +15,7 @@ const SANDBOX = [
   { value: 2, label: 'L2 · 严格（工作目录圈禁）' },
 ]
 const DRAFT_KEY = 'router:draft'
-const DRAFT_FIELDS = ['feishuAppId', 'routerOwnerOpenId', 'routerAllChatIds', 'workingDir', 'claudeModel', 'sandboxLevel', 'enabled']
+const DRAFT_FIELDS = ['feishuAppId', 'routerOwnerOpenId', 'routerAllChatIds', 'routerTargets', 'workingDir', 'claudeModel', 'sandboxLevel', 'enabled']
 
 function readDraft() {
   try { return JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null') } catch { return null }
@@ -23,6 +23,7 @@ function readDraft() {
 
 export default function Router() {
   const [form, setForm] = useState(null)
+  const [targetOptions, setTargetOptions] = useState([])
   const [poll, setPoll] = useState({})
   const [dirty, setDirty] = useState(false)
   const dirtyRef = useRef(false)
@@ -38,6 +39,7 @@ export default function Router() {
   async function load() {
     let d
     try { d = await (await fetch('/api/router')).json() } catch { say('读取配置失败'); return }
+    setTargetOptions(Array.isArray(d.targetOptions) ? d.targetOptions : [])
     setPoll(d.dmPoll || {})   // 运行状态永远刷新（独立于表单，不受脏标记影响）
     if (dirtyRef.current) return   // 有未保存编辑：只动状态卡，不碰输入框
     const draft = readDraft()
@@ -48,6 +50,7 @@ export default function Router() {
       secretHint: d.feishuAppSecret || '',
       routerOwnerOpenId: (draft && draft.routerOwnerOpenId) || d.routerOwnerOpenId || '',
       routerAllChatIds: (draft && draft.routerAllChatIds != null ? draft.routerAllChatIds : d.routerAllChatIds) || '',
+      routerTargets: (draft?.routerTargets ?? d.routerTargets) || '',
       workingDir: (draft && draft.workingDir) || d.workingDir || '',
       claudeModel: (draft && draft.claudeModel) || d.claudeModel || '',
       sandboxLevel: draft && draft.sandboxLevel != null ? Number(draft.sandboxLevel) : (d.sandboxLevel ?? 0),
@@ -72,6 +75,13 @@ export default function Router() {
     if (!dirtyRef.current) { dirtyRef.current = true; setDirty(true) }
   }
 
+  function addEnabledTargets() {
+    const existing = form.routerTargets.trim()
+    const ids = new Set(existing.split(/\r?\n/).map(line => Number(line.split(/[:：]/, 1)[0].trim())))
+    const newIds = targetOptions.filter(option => option.enabled && !ids.has(option.id)).map(option => option.id)
+    upd({ routerTargets: [existing, ...newIds].filter(Boolean).join('\n') })
+  }
+
   function discardDraft() {
     sessionStorage.removeItem(DRAFT_KEY)
     dirtyRef.current = false
@@ -88,6 +98,7 @@ export default function Router() {
         feishuAppSecret: form.feishuAppSecret.trim(),
         routerOwnerOpenId: form.routerOwnerOpenId.trim(),
         routerAllChatIds: form.routerAllChatIds.trim(),
+        routerTargets: form.routerTargets.trim(),
         workingDir: form.workingDir.trim(),
         claudeModel: form.claudeModel.trim(),
         sandboxLevel: Number(form.sandboxLevel),
@@ -182,6 +193,27 @@ export default function Router() {
             placeholder="oc_xxxxxxxx, oc_yyyyyyyy" style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }} />
         </Field>
 
+        <Field label="转发目标"
+          hint="每行填一个实例 ID。Router 会读取实例名称并识别常见的供应商名称。需要补充别名时可填「实例 ID: 别名1, 别名2」。只有加入的实例才接收转发。">
+          <textarea className="form-input" rows={3} data-router-targets value={form.routerTargets}
+            aria-label="转发目标" onChange={e => upd({ routerTargets: e.target.value })}
+            placeholder="7: 采购助手, 供应商助手" />
+          {targetOptions.some(option => option.enabled) && (
+            <button type="button" className="btn" onClick={addEnabledTargets} style={{ marginTop: 6 }}>
+              将已启用的实例加入配置
+            </button>
+          )}
+          {targetOptions.length > 0 && (
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', overflowWrap: 'anywhere' }}>
+              {targetOptions.map(({ id, name, enabled }) => (
+                <span key={id} style={{ display: 'inline-block', margin: '4px 12px 0 0' }}>
+                  {id} · {name}{enabled ? '' : '（已停用）'}
+                </span>
+              ))}
+            </div>
+          )}
+        </Field>
+
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, margin: '14px 0' }}>
           <input type="checkbox" checked={form.enabled} onChange={e => upd({ enabled: e.target.checked })} />
           启用 Router（停用后飞书事件与私聊轮询立即停止代答）
@@ -202,7 +234,7 @@ export default function Router() {
           跳过消息发现环节，问题直接走完整代答链（Claude → 格式化 → 以你的账号发到你的私聊，带🧪标注）。复杂问题可能要转一两分钟。
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <input className="form-input" data-router-simq style={{ flex: 1 }} placeholder='模拟提问，如：帮我查下 Yoyo 的取消政策'
+          <input className="form-input" data-router-simq style={{ flex: 1 }} placeholder='模拟提问，如：查一下 Yoyo 的进展'
             value={simQ} onChange={e => setSimQ(e.target.value)} onKeyDown={e => e.key === 'Enter' && simulateAsk()} />
           <button className="btn btn-primary" data-router-sim onClick={simulateAsk} disabled={simming || !simQ.trim()}>
             {simming ? '代答运行中…' : '模拟'}

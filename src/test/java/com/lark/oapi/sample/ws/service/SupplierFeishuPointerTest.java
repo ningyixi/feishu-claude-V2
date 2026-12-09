@@ -208,18 +208,18 @@ class SupplierFeishuPointerTest {
         assertTrue(p.contains("知识库为空"), p);   // indexText 原样占位说明——agent 知道无材料可读
     }
 
-    // ===== FeishuBotService.composePointers（纯组装函数） =====
+    // ===== InstanceKnowledgePointers.composePointers（纯组装函数） =====
 
     @Test
     void zeroPointersLeaveUserTextUntouched() {
-        assertEquals("hello", FeishuBotService.composePointers(List.of(), "hello"));
-        assertEquals("hello", FeishuBotService.composePointers(null, "hello"));
-        assertEquals("hello", FeishuBotService.composePointers(java.util.Arrays.asList("", "  ", null), "hello"));
+        assertEquals("hello", InstanceKnowledgePointers.composePointers(List.of(), "hello"));
+        assertEquals("hello", InstanceKnowledgePointers.composePointers(null, "hello"));
+        assertEquals("hello", InstanceKnowledgePointers.composePointers(java.util.Arrays.asList("", "  ", null), "hello"));
     }
 
     @Test
     void pointersKeepOrderAndCarryInjectionMarker() {
-        String out = FeishuBotService.composePointers(List.of("指针一", "指针二"), "用户问题");
+        String out = InstanceKnowledgePointers.composePointers(List.of("指针一", "指针二"), "用户问题");
 
         assertTrue(out.startsWith("用户问题"), out);
         assertTrue(out.contains("（系统注入，非用户消息）"), out);
@@ -229,7 +229,7 @@ class SupplierFeishuPointerTest {
 
     @Test
     void atMostThreeBlocksInjected() {
-        String out = FeishuBotService.composePointers(List.of("P1", "P2", "P3", "P4", "P5"), "q");
+        String out = InstanceKnowledgePointers.composePointers(List.of("P1", "P2", "P3", "P4", "P5"), "q");
 
         assertTrue(out.contains("P1") && out.contains("P2") && out.contains("P3"), out);
         assertFalse(out.contains("P4"), out);
@@ -242,19 +242,19 @@ class SupplierFeishuPointerTest {
         String b2 = "2" + "y".repeat(999);
         String b3 = "3" + "z".repeat(999);   // 1000+2+1000+2+1000=3004 > 2400 → 第 3 块整块丢弃
 
-        String out = FeishuBotService.composePointers(List.of(b1, b2, b3), "q");
+        String out = InstanceKnowledgePointers.composePointers(List.of(b1, b2, b3), "q");
 
         assertTrue(out.contains(b1), "第 1 块应完整注入");
         assertTrue(out.contains(b2), "第 2 块应完整注入");
         assertFalse(out.contains("3zzz"), "超预算的尾部块应整块丢弃");
         // 注入段（不含用户文本与标记行）不超过预算
-        assertTrue(out.length() <= "q".length() + 40 + FeishuBotService.POINTER_BUDGET_CHARS);
+        assertTrue(out.length() <= "q".length() + 40 + InstanceKnowledgePointers.POINTER_BUDGET_CHARS);
     }
 
     @Test
     void firstBlockLargerThanBudgetYieldsOriginalText() {
-        String huge = "x".repeat(FeishuBotService.POINTER_BUDGET_CHARS + 1);
+        String huge = "x".repeat(InstanceKnowledgePointers.POINTER_BUDGET_CHARS + 1);
 
-        assertEquals("q", FeishuBotService.composePointers(List.of(huge), "q"));
+        assertEquals("q", InstanceKnowledgePointers.composePointers(List.of(huge), "q"));
     }
 }

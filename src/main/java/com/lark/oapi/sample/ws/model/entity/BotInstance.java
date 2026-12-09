@@ -86,6 +86,10 @@ public class BotInstance {
     @Column(name = "router_all_chat_ids", length = 2000)
     private String routerAllChatIds = "";
 
+    /** Router 管理员开放的目标实例与别名。存量行的 NULL 表示尚未开放任何目标。 */
+    @Column(name = "router_targets", length = 4000)
+    private String routerTargets;
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
@@ -147,6 +151,9 @@ public class BotInstance {
 
     public String getRouterAllChatIds() { return routerAllChatIds == null ? "" : routerAllChatIds; }
     public void setRouterAllChatIds(String routerAllChatIds) { this.routerAllChatIds = routerAllChatIds; }
+
+    public String getRouterTargets() { return routerTargets == null ? "" : routerTargets; }
+    public void setRouterTargets(String routerTargets) { this.routerTargets = routerTargets; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

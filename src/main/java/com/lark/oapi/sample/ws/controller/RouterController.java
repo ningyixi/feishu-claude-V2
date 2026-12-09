@@ -1,11 +1,13 @@
 package com.lark.oapi.sample.ws.controller;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.lark.oapi.sample.ws.model.entity.BotInstance;
 import com.lark.oapi.sample.ws.repository.BotInstanceRepository;
 import com.lark.oapi.sample.ws.service.FeishuBotService;
 import com.lark.oapi.sample.ws.service.LarkUserSend;
+import com.lark.oapi.sample.ws.service.RouterDispatchService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -30,11 +32,14 @@ public class RouterController {
     private final FeishuBotService feishuBotService;
     private final com.lark.oapi.sample.ws.service.RouterDmPoller dmPoller;
 
+    private final RouterDispatchService dispatch;
+
     public RouterController(BotInstanceRepository instances, FeishuBotService feishuBotService,
-                            com.lark.oapi.sample.ws.service.RouterDmPoller dmPoller) {
+                            com.lark.oapi.sample.ws.service.RouterDmPoller dmPoller, RouterDispatchService dispatch) {
         this.instances = instances;
         this.feishuBotService = feishuBotService;
         this.dmPoller = dmPoller;
+        this.dispatch = dispatch;
     }
 
     private BotInstance current() {
@@ -47,6 +52,8 @@ public class RouterController {
         Map<String, Object> out = new LinkedHashMap<>();
         BotInstance r = current();
         out.put("exists", r != null);
+        out.put("targetOptions", dispatch.options());
+        out.put("routerTargets", r == null ? "" : r.getRouterTargets());
         if (r == null) {
             out.put("feishuAppId", "");
             out.put("feishuAppSecret", "");
@@ -89,6 +96,18 @@ public class RouterController {
             r = new BotInstance();
             r.setName("Router");
             r.setRouterMode(true);
+        }
+        if (b.has("routerTargets")) {
+            JsonElement value = b.get("routerTargets");
+            if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                return badTarget("转发目标配置必须是文本");
+            }
+            String config = value.getAsString().strip();
+            if (!config.equals(r.getRouterTargets())) {
+                try { dispatch.validateTargets(config); }
+                catch (IllegalArgumentException e) { return badTarget(e.getMessage()); }
+                r.setRouterTargets(config);
+            }
         }
         r.setFeishuAppId(appId);
         // 掩码回传=不改动（与实例编辑同款语义）；新建时 secret 必须给真值
@@ -164,6 +183,10 @@ public class RouterController {
         } catch (Exception e) {
             return ResponseEntity.ok(Map.of("ok", false, "brief", String.valueOf(e.getMessage())));
         }
+    }
+
+    private ResponseEntity<Map<String, String>> badTarget(String message) {
+        return ResponseEntity.badRequest().body(Map.of("error", message));
     }
 
     private ResponseEntity<String> err(String msg) {

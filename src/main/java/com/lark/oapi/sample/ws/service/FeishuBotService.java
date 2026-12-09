@@ -44,22 +44,10 @@ public class FeishuBotService {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<SupplierWorkflowService> supplierWorkflows;
 
-    // ===== 供应商知识库指针注入（②a）：CHAT 模式消息附带"该实例绑定工作的知识底座在哪、怎么读" =====
-    // ObjectProvider 延迟取用：指针属于增强信息，取数/组装任何异常都不得影响对话主链路
     @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.beans.factory.ObjectProvider<com.lark.oapi.sample.ws.repository.SupplierJobRepository> supplierJobs;
+    private InstanceKnowledgePointers knowledgePointers;
     @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.beans.factory.ObjectProvider<SupplierWikiService> supplierWiki;
-    @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.beans.factory.ObjectProvider<SupplierKbService> supplierKb;
-    // 12-08-llm-wiki：绑定知识库指针同样延迟取用+失败静默（读 wikiCodes 用既有 botInstanceRepo）
-    @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.beans.factory.ObjectProvider<KbCatalogService> kbCatalog;
-
-    /** 指针块数上限（多工作按 updatedAt 新→旧取前 N 块） */
-    static final int POINTER_MAX_BLOCKS = 3;
-    /** 指针后缀总字符预算（超出截掉尾部块，用户消息永不被挤掉） */
-    static final int POINTER_BUDGET_CHARS = 2400;
+    private RouterDispatchService routerDispatch;
 
     enum Mode { SHELL, CHAT }
 
@@ -569,28 +557,17 @@ public class FeishuBotService {
             }
         }
 
-        // 12-09-router（12-09 用户改需求：去掉 "/ai" 口令，@yixi即代答）：Router 实例群路径唯一
-        // 入口——消息 @ 到yixi就转发。放在历史保存与 /供应商 等命令处理之前：群内普通消息
-        // （没@yixi）对 Router 零副作用（不写历史、不触发确定性命令、裸@无正文也不回——防骚扰）。
-        // 授权语义=「被 @ 到yixi」本身（跳过 S1 个人绑定门禁——否则同事全被"无权访问"拒死）；
-        // 私聊 Router 仍走原实例语义（yixi自己调试用）。回复身份见 chat 完成段的 routerAsk 分支。
-        boolean routerAsk = false;
         if (instance.isRouterMode() && "group".equals(chatType)) {
             RouterGate gate = decideRouterGate(instance.getRouterOwnerOpenId(), mentionedIds, senderType,
-                    isText ? text : null, chatId, KbCatalogService.splitCodes(instance.getRouterAllChatIds())
-                            .stream().collect(java.util.stream.Collectors.toSet()));
-            if (!gate.pass()) {
-                log.info("[Router][{}] 群消息忽略（未@yixi/无正文/发送方为机器人）: msgId={}", instanceId, messageId);
-                return;
+                    isText ? text : null, chatId, Set.copyOf(KbCatalogService.splitCodes(instance.getRouterAllChatIds())));
+            if (gate.pass()) {
+                replyToRouterGroup(instance, openId, chatId, messageId, gate.query());
             }
-            text = gate.query();
-            routerAsk = true;
-            log.info("[Router][{}] 命中代答: 提问者={}, 正文前60字={}", instanceId, openId, preview(gate.query(), 60));
+            return;
         }
 
         // Workflow commands are deterministic application actions, never routed through Claude or shell.
-        // 12-09-router：Router 代答消息绝不落入确定性命令分支（提问者不是yixi）
-        if (isText && !routerAsk && (text.equals("/供应商") || text.startsWith("/供应商 "))) {
+        if (isText && (text.equals("/供应商") || text.startsWith("/供应商 "))) {
             try { replyText(instanceId, openId, chatType, chatId, supplierWorkflows.getObject().feishuReply(instanceId, openId, text)); }
             catch (IllegalArgumentException ex) { replyText(instanceId, openId, chatType, chatId, "待办处理失败：" + ex.getMessage()); }
             return;
@@ -607,27 +584,24 @@ public class FeishuBotService {
 
         // 权限检查：允许的 openId 或实例配置的 openId；未绑定实例的 p2p 首聊自动绑定发送者并放行本轮
         // （S1，11-17-unblock-instance-chat：打破"唯一写入口被权限判定挡死"的出厂死锁；群聊不自动绑定）
-        // 12-09-router：Router 代答的准入=decideRouterGate 的"@到yixi"本身，整体跳过 S1 判定与欢迎语
-        if (!routerAsk) {
-            AccessDecision access = decideAccess(ALLOWED_OPEN_IDS, instance.getAuthorizedOpenId(), openId, chatType);
-            if (access == AccessDecision.AUTO_BIND) {
-                access = autoBindFirstPrivateChatter(instance, openId) ? AccessDecision.ALLOW : AccessDecision.DENY;
-            }
-            if (access != AccessDecision.ALLOW) {
-                log.info("[Chat][{}] 权限拒止: openId={}, chatType={}, 实例绑定={}", instanceId, openId, chatType,
-                        preview(instance.getAuthorizedOpenId(), 40));
-                replyText(instanceId, openId, chatType, chatId, "⛔ 无权访问此机器人。");
-                return;
-            }
+        AccessDecision access = decideAccess(ALLOWED_OPEN_IDS, instance.getAuthorizedOpenId(), openId, chatType);
+        if (access == AccessDecision.AUTO_BIND) {
+            access = autoBindFirstPrivateChatter(instance, openId) ? AccessDecision.ALLOW : AccessDecision.DENY;
+        }
+        if (access != AccessDecision.ALLOW) {
+            log.info("[Chat][{}] 权限拒止: openId={}, chatType={}, 实例绑定={}", instanceId, openId, chatType,
+                    preview(instance.getAuthorizedOpenId(), 40));
+            replyText(instanceId, openId, chatType, chatId, "⛔ 无权访问此机器人。");
+            return;
+        }
 
-            // 首次消息推送欢迎
-            String greetKey = instanceId + ":" + openId;
-            if (!greetedUsers.contains(greetKey)) {
-                greetedUsers.add(greetKey);
-                Mode mode = loadMode(openId, instance);
-                String modeLabel = mode == Mode.CHAT ? "🤖 Claude 对话模式" : "🖥️ Shell 模式";
-                replyText(instanceId, openId, chatType, chatId, "当前模式: " + modeLabel + "\n输入 /shell 或 /chat 切换模式");
-            }
+        // 首次消息推送欢迎
+        String greetKey = instanceId + ":" + openId;
+        if (!greetedUsers.contains(greetKey)) {
+            greetedUsers.add(greetKey);
+            Mode mode = loadMode(openId, instance);
+            String modeLabel = mode == Mode.CHAT ? "🤖 Claude 对话模式" : "🖥️ Shell 模式";
+            replyText(instanceId, openId, chatType, chatId, "当前模式: " + modeLabel + "\n输入 /shell 或 /chat 切换模式");
         }
 
         // 提前准备实例配置（命令处理如 /new 也需要正确的目录）
@@ -637,7 +611,7 @@ public class FeishuBotService {
         String model = instance.getClaudeModel();
         if (model == null) model = "";
 
-        if (isText && !routerAsk && text.startsWith("/")) {
+        if (isText && text.startsWith("/")) {
             try {
                 if (handleCommand(instanceId, openId, chatType, chatId, text, instance, dir, model)) return;
             } catch (Exception e) {
@@ -684,29 +658,9 @@ public class FeishuBotService {
             log.info("[Chat][{}] 调用 Claude: openId={}, dir={}, model={}, 图片={}张",
                     instance.getName(), openId, dir, model, images.size());
             // ②a 供应商知识库指针：拼在用户文本之后（图片消息则拼在说明文案之后），Shell/命令分支不经过这里
-            String finalText = composePointers(buildSupplierPointers(instanceId), routerAsk
-                    ? "〔Router 代答〕有人在群里 @ 了 yixi，你正以 yixi 的账号代答：回答直接发回本群，"
-                    + "口语化自包含、可独立阅读，不要要求对方私聊或补充无法获取的上下文。\n问题：" + text : text);
+            String finalText = InstanceKnowledgePointers.composePointers(
+                    knowledgePointers.buildSupplierPointers(instanceId), text);
             try {
-                // 12-09-router：代答不走流式卡片（卡片是机器人身份）——等终局文本后以**yixi账号**
-                // 引用回复原提问，结尾固定缀"（ai自动回复）"（用户 12-09 原话）。用户身份发不出去
-                // （lark-cli 未登录/refresh 过期）→ 机器人身份兜底送达 + 卡点提示，回答绝不了空。
-                if (routerAsk) {
-                    String reply = claudeCodeService.chat(instanceId, openId, finalText, images, dir, model, TurnListener.NOOP);
-                    String body = (reply == null || reply.isBlank()) ? "这条问题我暂时没生成回复，换个说法再问下？"
-                            : reply.strip() + "\n\n（ai自动回复）";
-                    LarkUserSend.Result r = LarkUserSend.replyMarkdown(messageId, body);
-                    if (r.ok()) {
-                        log.info("[Router][{}] 已以 yixi 账号代答（{}字）", instance.getName(), body.length());
-                    } else {
-                        log.warn("[Router][{}] 用户身份发送失败(可能未登录)，机器人兜底: {}", instance.getName(), r.brief());
-                        replyText(instanceId, openId, chatType, chatId, r.needLogin()
-                                ? body + "\n\n⏸ " + r.brief() + "——本条暂以机器人身份送达" : body);
-                    }
-                    saveChatMessage(instanceId, openId, "bot", reply, chatType);
-                    skillHookService.onTurnCompleted(instanceId, text, reply);
-                    return;
-                }
                 // 流式卡片控制器：CardKit 原地增量更新，完成判定由协议 result 事件驱动（零等待）
                 boolean isGroup = "group".equals(chatType);
                 StreamingCardController controller = new StreamingCardController(
@@ -738,74 +692,29 @@ public class FeishuBotService {
         }
     }
 
-    // ===== 供应商知识库指针（②a） =====
-
-    /**
-     * 取该实例绑定工作（ACTIVE+COMPLETED，updatedAt 新→旧）的知识底座指针文本，每工作一块：
-     * WIKI 模式取 {@link SupplierWikiService#feishuPointer}，TEXT 模式取 {@link SupplierKbService#feishuKbPointer}。
-     * 无绑定工作/服务不可用/任何异常 → 空列表（绝不注入、绝不影响对话主链路）。
-     */
-    private List<String> buildSupplierPointers(Long instanceId) {
-        try {
-            var jobs = supplierJobs.getObject()
-                    .findByInstanceIdAndStatusInOrderByUpdatedAtDesc(instanceId, List.of("ACTIVE", "COMPLETED"));
-            List<String> pointers = new java.util.ArrayList<>();
-            Set<String> covered = new java.util.HashSet<>();
-            for (var job : jobs) {
-                covered.add(supplierKb.getObject().kbCode(job));
-                String p = "WIKI".equals(job.getKnowledgeMode())
-                        ? supplierWiki.getObject().feishuPointer(job)
-                        : supplierKb.getObject().feishuKbPointer(job);
-                if (p != null && !p.isBlank()) pointers.add(p);
-            }
-            // 12-08-llm-wiki：实例手动绑定的知识库（跨 job/临时需求的档案）——同一 kbCode 已被 job 指针
-            // 覆盖则跳过防重复；任何异常整段静默降级（增强信息不得影响对话主链路，沿用既有纪律）
-            try {
-                var inst = botInstanceRepo.findById(instanceId).orElse(null);
-                if (inst != null) {
-                    for (String code : KbCatalogService.splitCodes(inst.getWikiCodes())) {
-                        if (covered.contains(code)) continue;
-                        String p = kbCatalog.getObject().bindingPointer(code);
-                        if (p != null && !p.isBlank()) { pointers.add(p); covered.add(code); }
-                    }
-                }
-            } catch (Exception e) {
-                log.warn("[Chat][{}] 绑定 wiki 指针组装失败（本轮跳过）: {}", instanceId, e.getMessage());
-            }
-            return pointers;
-        } catch (Exception e) {
-            log.warn("[Chat][{}] 供应商指针组装失败（本轮不注入）: {}", instanceId, e.getMessage());
-            return List.of();
-        }
-    }
-
-    /**
-     * 纯组装函数（可单测）：把指针块拼到用户文本之后。
-     * <ul>
-     *   <li>无有效指针块 → 原文一字不动（绝不为空注入添加任何噪声）</li>
-     *   <li>最多 {@link #POINTER_MAX_BLOCKS} 块，块序 = 入参序（调用方已按 updatedAt 新→旧排好）</li>
-     *   <li>指针总长 ≤ {@link #POINTER_BUDGET_CHARS} 字符，超出的尾部块整块丢弃（不截半块）</li>
-     *   <li>整段以「（系统注入，非用户消息）」标记开头，防 agent 把指针当作用户话语</li>
-     * </ul>
-     */
-    static String composePointers(List<String> pointers, String userText) {
-        String base = userText == null ? "" : userText;
-        if (pointers == null || pointers.isEmpty()) return base;
-        StringBuilder suffix = new StringBuilder();
-        int blocks = 0;
-        for (String p : pointers) {
-            if (p == null || p.isBlank()) continue;
-            if (blocks >= POINTER_MAX_BLOCKS) break;
-            String block = (suffix.length() == 0 ? "" : "\n\n") + p.strip();
-            if (suffix.length() + block.length() > POINTER_BUDGET_CHARS) break;   // 超预算：截掉尾部块
-            suffix.append(block);
-            blocks++;
-        }
-        if (suffix.length() == 0) return base;
-        return base + "\n\n（系统注入，非用户消息）\n" + suffix;
-    }
 
     // ===== 媒体下载与识别 =====
+
+    private void replyToRouterGroup(BotInstance router, String sender, String chatId, String messageId, String question) {
+        Long routerId = router.getId();
+        saveChatMessage(routerId, sender, "user", question, "group");
+        String answer;
+        try {
+            answer = routerDispatch.answer(routerId, "group", chatId, sender, question);
+        } catch (Exception e) {
+            log.warn("[Router][{}] 群聊代答失败: msgId={}", routerId, messageId, e);
+            answer = RouterDispatchService.UNAVAILABLE;
+        }
+        String body = RouterDispatchService.replyBody(answer);
+        LarkUserSend.Result result = LarkUserSend.replyMarkdown(messageId, body);
+        if (!result.ok()) {
+            log.warn("[Router][{}] 用户身份回复失败: {}", routerId, result.brief());
+            replyText(routerId, sender, "group", chatId, result.needLogin()
+                    ? body + "\n\n" + result.brief() + " 本条由机器人发送。" : body);
+        } else {
+            saveChatMessage(routerId, sender, "bot", body, "group");
+        }
+    }
 
     private record MediaData(String mediaType, byte[] bytes) {}
 

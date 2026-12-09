@@ -46,7 +46,7 @@ public class RouterDmPoller {
     private static final int ACTIVE_CHAT_SLOTS = CHATS_PER_ROUND / 2;
 
     private final BotInstanceRepository instances;
-    private final ClaudeCodeService claude;
+    private final RouterDispatchService dispatch;
     private final Clock clock;
     private Instant scanStart;
     private int chatOffset;
@@ -77,13 +77,13 @@ public class RouterDmPoller {
     private volatile boolean running = false;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public RouterDmPoller(BotInstanceRepository instances, ClaudeCodeService claude) {
-        this(instances, claude, Clock.systemUTC());
+    public RouterDmPoller(BotInstanceRepository instances, RouterDispatchService dispatch) {
+        this(instances, dispatch, Clock.systemUTC());
     }
 
-    RouterDmPoller(BotInstanceRepository instances, ClaudeCodeService claude, Clock clock) {
+    RouterDmPoller(BotInstanceRepository instances, RouterDispatchService dispatch, Clock clock) {
         this.instances = instances;
-        this.claude = claude;
+        this.dispatch = dispatch;
         this.clock = clock;
         this.scanStart = clock.instant();
     }
@@ -238,20 +238,9 @@ public class RouterDmPoller {
 
     private void handleAsk(BotInstance router, DmAsk ask) {
         try {
-            String text;
-            if (ask.query().isEmpty()) {
-                text = "在 /ai 后面带上你想问的内容就行～";
-            } else {
-                String dir = router.getClaudeWorkingDir().isBlank() ? router.getShellWorkingDir() : router.getClaudeWorkingDir();
-                String prompt = "〔Router 私聊代答〕有人私聊 yixi 用 /ai 提问，请以 yixi 的身份与口吻代答，"
-                        + "内容自包含、口语化，直接可发送。\n问题：" + ask.query();
-                text = claude.chatInLane("router-dm-" + ask.senderOpenId(), router.getId(), prompt,
-                        dir, router.getClaudeModel(), TurnListener.NOOP);
-                if (text == null || text.isBlank() || text.startsWith("❌ Claude 对话失败:")) {
-                    text = "这条我暂时答不上来，等 yixi 本人看下～";
-                }
-            }
-            LarkUserSend.Result result = replyFn.apply(ask.msgId(), text.strip() + "\n\n（ai自动回复）");
+            String text = ask.query().isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
+                    : dispatch.answer(router.getId(), "dm", ask.chatId(), ask.senderOpenId(), ask.query());
+            LarkUserSend.Result result = replyFn.apply(ask.msgId(), RouterDispatchService.replyBody(text));
             if (!result.ok()) throw new IllegalStateException(result.brief());
             replyError = "";
             processedTotal.incrementAndGet();
@@ -271,13 +260,8 @@ public class RouterDmPoller {
         BotInstance router = currentRouter();
         if (router == null) throw new IllegalStateException("尚未配置 Router");
         if (question == null || question.isBlank()) throw new IllegalStateException("问题不能为空");
-        String dir = router.getClaudeWorkingDir().isBlank() ? router.getShellWorkingDir() : router.getClaudeWorkingDir();
-        String prompt = "〔Router 代答模拟调试〕以下是模拟\"别人私聊 yixi 发来的 /ai 提问\"，"
-                + "请以 yixi 的身份与口吻正常作答，内容自包含。\n问题：" + question.strip();
-        String reply = claude.chatInLane("router-simulate", router.getId(), prompt,
-                dir, router.getClaudeModel(), TurnListener.NOOP);
-        String body = "🧪【模拟提问】" + question.strip() + "\n\n"
-                + (reply == null || reply.isBlank() ? "（本轮无回复）" : reply.strip()) + "\n\n（ai自动回复）";
+        String reply = dispatch.answer(router.getId(), "simulation", "self", "self", question);
+        String body = RouterDispatchService.replyBody("🧪【模拟提问】" + question.strip() + "\n\n" + reply);
         String self = larkSelfId.get();
         if (self != null && !self.isBlank()) {
             LarkUserSend.Result r = LarkUserSend.sendText(self, body);

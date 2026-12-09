@@ -16,6 +16,8 @@ test('Router 页：已配置态回显+保存body+轮询状态展示', async ({ p
       exists: true, feishuAppId: 'cli_router123', feishuAppSecret: 'abcd****',
       routerOwnerOpenId: 'ou_yixi000000000000000000000001',
       routerAllChatIds: 'oc_small_team,oc_vip',
+      routerTargets: '7: 采购助手',
+      targetOptions: [{ id: 7, name: '采购实例', enabled: true }, { id: 8, name: 'Yoyo - 供应商开发', enabled: true }],
       workingDir: 'D:/dida/x', claudeModel: 'qwen3.8-flash-anthropic', sandboxLevel: 1, enabled: true,
       dmPoll: { running: true, processedTotal: 7, lastPollAt: '2026-12-09T15:00:00', lastError: '代答发送失败(om_x): ⏸ lark-cli 用户身份未登录或已过期' },
     } })
@@ -27,10 +29,16 @@ test('Router 页：已配置态回显+保存body+轮询状态展示', async ({ p
   await expect(page.locator('text=已代答：7'), '轮询状态卡').toBeVisible()
   await expect(page.locator('text=lark-cli auth login'), '登录卡点指引在场').toBeVisible()
 
+  await expect(page.locator('[data-router-targets]')).toHaveValue('7: 采购助手')
+  await expect(page.getByText('7 · 采购实例')).toBeVisible()
+  await page.locator('[data-router-targets]').fill('7: 采购助手, Buyer')
+  await page.getByRole('button', { name: '将已启用的实例加入配置' }).click()
+  await expect(page.locator('[data-router-targets]')).toHaveValue('7: 采购助手, Buyer\n8')
   await page.locator('[data-router-save]').click()
   await page.waitForTimeout(400)
   expect(puts.length).toBe(1)
   expect(puts[0].routerAllChatIds).toBe('oc_small_team,oc_vip')
+  expect(puts[0].routerTargets).toBe('7: 采购助手, Buyer\n8')
   expect(puts[0].feishuAppSecret, '留空=不改密钥').toBe('')
 })
 
