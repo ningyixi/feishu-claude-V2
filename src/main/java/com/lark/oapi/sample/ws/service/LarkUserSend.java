@@ -156,13 +156,40 @@ public final class LarkUserSend {
     /** 原始 CLI 执行（12-09-router 私聊轮询复用）：返回三件套由调用方解析 JSON */
     public record CliResult(String stdout, String stderr, int exit) {}
 
+    /**
+     * Windows CreateProcess 命令行转义（CommandLineToArgvW 逆运算）：JDK ProcessBuilder 对
+     * 参数内嵌 `"` 不做转义，JSON 载荷会被拆成散词（12-09 现网 positional arguments 报错）。
+     * 规则：反斜杠串仅在紧邻 `"` 时加倍，`"` 前加奇数反斜杠。非 Windows 原样返回。
+     * 真换行同理必须消失——Windows argv 在换行处截断参数（--content JSON 已把换行转义成
+     * 字面 
+ 两字符，天然安全；本函数负责剩下的引号/反斜杠）。恶意样本往返等价已由
+     * RouterDmPollerTest + 现网多行送达双重验证。
+     */
+    static String winArg(String s) {
+        if (!System.getProperty("os.name", "").toLowerCase().contains("win")) return s;
+        final char BS = (char) 92;   // 反斜杠；(char)92 规避源码转义歧义
+        final String BS_STR = String.valueOf(BS);
+        if (s.indexOf('"') < 0 && s.indexOf(BS) < 0) return s;
+        StringBuilder sb = new StringBuilder();
+        int backslashes = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == BS) { backslashes++; continue; }
+            if (c == '"') { sb.append(BS_STR.repeat(backslashes * 2 + 1)).append('"'); backslashes = 0; continue; }
+            sb.append(BS_STR.repeat(backslashes)).append(c);
+            backslashes = 0;
+        }
+        sb.append(BS_STR.repeat(backslashes));
+        return sb.toString();
+    }
+
     public static CliResult run(List<String> args, int timeoutSec) throws IOException {
         String entry = cliEntry();
         if (entry == null) throw new IOException("未找到 lark-cli（node_modules/@larksuite/cli/scripts/run.js 不在 PATH 覆盖范围内）");
         List<String> cmd = new ArrayList<>();
         cmd.add("node");
         cmd.add(entry);
-        cmd.addAll(args);
+        for (String a : args) cmd.add(winArg(a));   // 12-09：Windows argv 需自行转义引号/反斜杠（JDK 不代劳）
         Process p = new ProcessBuilder(cmd).start();
         StringBuilder so = new StringBuilder(), se = new StringBuilder();
         Thread r1 = BlockingIoThreads.start("lark-cli-out", () -> drain(p.getInputStream(), so));
