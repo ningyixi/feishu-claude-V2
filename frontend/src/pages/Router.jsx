@@ -139,7 +139,10 @@ export default function Router() {
           <input className="form-input" type="password" data-router-secret value={form.feishuAppSecret}
             onChange={e => setForm(f => ({ ...f, feishuAppSecret: e.target.value }))} placeholder={form.secretHint ? `（已存 ${form.secretHint}）` : '应用凭证页复制'} />
         </Field>
-        <Field label="yixi 的 open_id *" hint="ou_ 开头——群里 @ 你、或私聊你带 /ai 时触发代答">
+        <Field label="yixi 的 open_id（机器人应用域）*"
+          hint={'ou_ 开头——群里 @ 你时按它判定。注意：私聊轮询与自测走 lark-cli 身份（另一个应用域，open_id 不同），系统自动发现无需填写'
+            + (poll.authOpenId ? `；当前 lark-cli 域检测到你＝${poll.authOpenId}` : '（首次轮询后显示）')
+            + '。拿不准机器人域的值？直接私聊一句任意消息给机器人，Router 页状态卡/后端日志里的 openId 即是'}>
           <input className="form-input" data-router-owner value={form.routerOwnerOpenId}
             onChange={e => upd({ routerOwnerOpenId: e.target.value })} placeholder="ou_xxxxxxxxxxxxxxxxxxxxxxxx" />
         </Field>

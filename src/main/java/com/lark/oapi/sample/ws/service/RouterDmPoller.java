@@ -60,6 +60,7 @@ public class RouterDmPoller {
     };
     private volatile String lastError = "";
     private volatile String lastPollAt = "";
+    private volatile String lastSelf = "";   // lark-cli 域自动发现的 open_id（页面展示消歧义）
     private volatile int processedTotal = 0;
     private volatile boolean running = false;
 
@@ -149,12 +150,19 @@ public class RouterDmPoller {
 
     // ===== 轮询主体 =====
 
+    /** 轮询接缝：单测替换；生产=读 lark-cli auth status 的用户身份 open_id（cli 应用作用域） */
+    java.util.function.Supplier<String> larkSelfId = LarkUserSend::authUserOpenId;
+
     /** 一轮扫描，返回本轮代答条数。任何异常吞掉记 lastError（下轮自然重试）。 */
     int pollOnce() {
         BotInstance router = currentRouter();
         if (router == null || !router.isEnabled()) return 0;
-        String owner = router.getRouterOwnerOpenId().strip();
-        if (owner.isEmpty()) return 0;
+        // 私聊轮询全程走 lark-cli 用户身份 → 消息发送者 open_id 是 cli 应用作用域，
+        // 排除"自己"必须用 authUserOpenId（cli 域），不能用配置里的 routerOwnerOpenId（bot 域）
+        // ——两域 open_id 不同，12-09 现网 "open_id cross app" 教训。
+        String self = larkSelfId.get();
+        if (self == null || self.isBlank()) { lastError = "lark-cli 用户身份不可用（auth status 无 open_id）"; return 0; }
+        lastSelf = self;
         int handled = 0;
         try {
             List<String> chatIds = parseUserChatIds(cli.apply(chatListArgs(), 30));
@@ -163,7 +171,7 @@ public class RouterDmPoller {
                 if (sent >= CHATS_PER_ROUND) break;
                 sent++;
                 String json = cli.apply(messagesArgs(chatId), 30);
-                List<DmAsk> asks = parseAiRequests(chatId, json, owner);
+                List<DmAsk> asks = parseAiRequests(chatId, json, self);
                 if (!seen.containsKey("chat-seeded:" + chatId)) {
                     seen.put("chat-seeded:" + chatId, true);
                     for (DmAsk a : asks) seen.put(a.msgId(), true);   // 首扫：只登记不回答（不考古、重启不双发）
@@ -254,6 +262,7 @@ public class RouterDmPoller {
         m.put("lastError", lastError);
         m.put("processedTotal", processedTotal);
         m.put("seenCount", seen.size());
+        m.put("authOpenId", lastSelf);
         return m;
     }
 

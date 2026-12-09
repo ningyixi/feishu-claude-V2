@@ -101,6 +101,34 @@ public final class LarkUserSend {
         return found.isEmpty() ? null : found;
     }
 
+    private static volatile String cachedAuthOpenId;
+
+    /**
+     * 当前 lark-cli 登录用户在 <b>cli 应用作用域</b>下的 open_id（auth status → identities.user.openId）。
+     * open_id 按应用隔离（12-09 现网 "open_id cross app" 教训）：私聊轮询排除自己、自测消息
+     * 发送目标都必须用这个值——而不是 Router 配置里（机器人应用作用域）的 open_id。
+     */
+    public static String authUserOpenId() {
+        String hit = cachedAuthOpenId;
+        if (hit != null) return hit;
+        try {
+            CliResult r = run(List.of("auth", "status", "--format", "json"), 20);
+            String id = parseAuthOpenId(r.stdout());
+            if (!id.isEmpty()) { cachedAuthOpenId = id; return id; }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /** 纯解析（可单测）：identities.user.openId，缺失/坏 JSON 返回空串 */
+    static String parseAuthOpenId(String authStatusJson) {
+        try {
+            JsonObject o = JsonParser.parseString(authStatusJson).getAsJsonObject();
+            if (!o.has("identities") || !o.getAsJsonObject("identities").has("user")) return "";
+            JsonObject u = o.getAsJsonObject("identities").getAsJsonObject("user");
+            return u.has("openId") && u.get("openId").isJsonPrimitive() ? u.get("openId").getAsString().trim() : "";
+        } catch (Exception e) { return ""; }
+    }
+
     public static Result replyMarkdown(String messageId, String markdown) {
         try { return runCli(replyArgs(messageId, markdown), 45); }
         catch (IllegalArgumentException e) { return Result.fail(e.getMessage()); }

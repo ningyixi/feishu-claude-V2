@@ -133,10 +133,16 @@ public class RouterController {
     public ResponseEntity<?> testMessage() {
         BotInstance r = current();
         if (r == null) return err("尚未配置 Router");
-        LarkUserSend.Result res = LarkUserSend.sendText(r.getRouterOwnerOpenId(), "✅ Router 用户身份链路正常——本条由 lark-cli 以你的账号发送（ai自动回复）");
+        // open_id 按应用隔离：配置的 owner 是「机器人应用域」的 id，拿它经 lark-cli 应用发必被
+        // cross app 拒（12-09 现网）。自测目标=auth status 自动发现的 cli 域 open_id（发给自己）。
+        String self = com.lark.oapi.sample.ws.service.LarkUserSend.authUserOpenId();
+        if (self == null) return ResponseEntity.ok(Map.of("ok", false, "brief",
+                "⏸ lark-cli 用户身份未登录或已过期：在服务器执行 `lark-cli auth login` 后重试"));
+        LarkUserSend.Result res = LarkUserSend.sendText(self, "✅ Router 私聊链路正常——本条以你的账号发送（ai自动回复）");
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", res.ok());
         out.put("brief", res.brief());
+        out.put("authOpenId", self);
         return ResponseEntity.ok(out);
     }
 

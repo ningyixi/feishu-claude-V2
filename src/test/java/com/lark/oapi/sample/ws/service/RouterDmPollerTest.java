@@ -73,6 +73,24 @@ class RouterDmPollerTest {
     }
 
     @Test
+    void authOpenIdParsedFromCliStatus() {
+        assertEquals("ou_1dde4cf24d7864386c156c538d316097", LarkUserSend.parseAuthOpenId(
+                "{\"identities\":{\"user\":{\"status\":\"needs_refresh\",\"openId\":\"ou_1dde4cf24d7864386c156c538d316097\"}}}".replace("ou_1dde4cf24d7864386c156c538d316097","ou_1dde4cf24d7864386c156c538d316097")));
+        assertEquals("", LarkUserSend.parseAuthOpenId("{\"identities\":{}}"));
+        assertEquals("", LarkUserSend.parseAuthOpenId("not json"));
+    }
+
+    @Test
+    void pollOnceSkipsWhenLarkIdentityUnavailable() {
+        List<String[]> replies = new ArrayList<>();
+        RouterDmPoller p = harness(List.of(msgs(List.of("om_a"))), replies, new ArrayList<>(), routerOn());
+        p.larkSelfId = () -> null;   // 未登录/CLI 坏 → 静默跳过并记错误，绝不误处理
+        assertEquals(0, p.pollOnce());
+        assertEquals(0, replies.size());
+        assertFalse(((String) p.status().get("lastError")).isBlank(), "卡点记录在状态快照");
+    }
+
+    @Test
     void argvBuilders() {
         assertEquals(List.of("im", "+chat-list", "--types=p2p", "--as", "user", "--format", "json"),
                 RouterDmPoller.chatListArgs());
@@ -95,6 +113,7 @@ class RouterDmPollerTest {
         when(claude.chatInLane(anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenAnswer(inv -> { claudePrompts.add(inv.getArgument(2)); return "yixi最近不在，我代他回：周五前发你。"; });
         RouterDmPoller p = new RouterDmPoller(repo, claude);
+        p.larkSelfId = () -> OWNER;   // pollOnce 排除"自己"用 lark 域 id（12-09 cross app 修复）
         String chats = """
                 {"ok":true,"data":{"chats":[{"chat_id":"oc_1","p2p_target_type":"user"}]}}""";
         final int[] msgCalls = {0};
