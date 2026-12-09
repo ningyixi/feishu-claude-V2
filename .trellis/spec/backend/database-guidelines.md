@@ -14,6 +14,8 @@ Private .env.mysql is generated with independent random application/root passwor
 
 All large String fields, including @Lob fields with named @Column, declare length 2147483647. On MySQL, @Lob with an unqualified length=255 can become TINYTEXT. Never rely on H2 accepting large strings as evidence of MySQL capacity.
 
+Adding a column to a table that already has rows via Hibernate ddl-auto:update (this project has no Flyway) yields NULL for pre-existing rows. Therefore any newly-added boolean/int/long semantic MUST use the wrapper type (Boolean/Integer/Long), not a primitive, or Hibernate throws "Can not set boolean field to null" while loading existing entities and — because that load often happens in a @PostConstruct / ApplicationReady listener (e.g. reconnecting instances) — the Spring context rolls back and Tomcat shuts down one second after starting (12-09 Router routerMode primitive regression, reproduced twice). Normalize in the getter (`Boolean.TRUE.equals(x)`, `x==null?0:x`) so callers still see a primitive. This mirrors the existing `enabled` field only because it predates nullable-column-add; do not copy the primitive pattern onto a newly added column.
+
 ## 4. Validation and failures
 Migration opens existing H2 read-only and refuses a nonempty target. Metadata conversion preserves IDs, defaults, indexes and foreign keys; unsupported source structures fail. Each row is fingerprinted with typed, length-prefixed values; target data is independently reread and compared. Binary source backup and JSON report are retained. Data mismatch rolls back the insert transaction; MySQL DDL and later constraint changes cannot be globally rolled back, so failures leave a documented target for inspection.
 
