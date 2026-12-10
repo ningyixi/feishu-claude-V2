@@ -156,4 +156,17 @@ class RouterDispatchServiceTest {
         when(claude.chatInLane(anyString(), eq(98L), anyString(), anyString(), anyString(), any())).thenReturn("照常答");
         assertEquals("照常答", dispatch.answer(98L, "dm", "c", "s", "q"), "落账异常绝不阻断代答");
     }
+
+    // ===== 12-10 框架头剥离（孙炫荣案：模型漏出"飞书回复内容（可直接发出）：---"前缀） =====
+
+    @Test
+    void stripsLeakedReplyFrameButNeverTouchesBody() {
+        assertEquals("正文开头。", RouterDispatchService.stripReplyPreamble("飞书回复内容（可直接发出）：\n\n---\n\n正文开头。"));
+        assertEquals("正常回答无需剥离。", RouterDispatchService.stripReplyPreamble("正常回答无需剥离。"));
+        String body = "反馈内容整理如下：\n\n---\n\n要点A";
+        assertEquals(body, RouterDispatchService.stripReplyPreamble(body));
+        String all = "飞书回复内容（可直接发出）：\n---";
+        assertEquals(all, RouterDispatchService.stripReplyPreamble(all));
+        assertEquals("答案体\n\n（ai自动回复）", RouterDispatchService.replyBody("回复内容：\n答案体"));
+    }
 }

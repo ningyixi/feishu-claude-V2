@@ -92,7 +92,9 @@ public class RouterDispatchService {
 
         String directory = target.getClaudeWorkingDir();
         if (directory == null || directory.isBlank()) directory = target.getShellWorkingDir();
-        String prompt = "〔Router 代答〕请以 yixi 的身份直接回答飞书提问，内容应能独立阅读。\n问题：" + route.question();
+        String prompt = "〔Router 代答〕请以 yixi 的身份直接回答飞书提问，只输出回复正文本身："
+                + "禁止添加\"飞书回复内容\"\"可直接发出\"之类的框架语或说明，禁止开头放 --- 分隔线，"
+                + "禁止解释你在做什么。内容应能独立阅读。\n问题：" + route.question();
         String input = InstanceKnowledgePointers.composePointers(pointers.buildSupplierPointers(target.getId()), prompt);
         String lane = String.join(":", "router", routerId.toString(), channel, chatId, sender, target.getId().toString());
         String reply = claude.chatInLane(lane, target.getId(), input, directory, target.getClaudeModel(), TurnListener.NOOP);
@@ -133,7 +135,31 @@ public class RouterDispatchService {
     }
 
     static String replyBody(String answer) {
-        return answer + "\n\n（ai自动回复）";
+        return stripReplyPreamble(answer) + "\n\n（ai自动回复）";
+    }
+
+    /**
+     * 剥离模型不听话时残留的"框架头"（12-10 孙炫荣案：目标实例会话惯例泄漏出
+     * 「飞书回复内容（可直接发出）：\n\n---」前缀）。只削头部：循环删「框架语行 / 纯---分隔线 / 空行」，
+     * 遇到第一行正文即停——绝不碰正文内部的分隔线与内容。
+     */
+    static String stripReplyPreamble(String answer) {
+        if (answer == null) return "";
+        String[] lines = answer.strip().split("\n", -1);
+        int i = 0;
+        while (i < lines.length) {
+            String t = lines[i].strip();
+            boolean frame = t.isEmpty()
+                    || t.matches("[-—=*_]{3,}")                     // 纯分隔线
+                    || t.matches("(?i)^.{0,10}(回复|答复|回答)(内容|正文)[^。！？!?]{0,16}[:：]$")  // 框架头，必以冒号收尾
+                    || t.matches("^以下是[^。！？!?]{0,24}(回复|内容)[^。！？!?]{0,12}[:：]$");
+            if (!frame) break;
+            i++;
+        }
+        if (i == 0) return answer.strip();
+        // 全被削光（极端）→ 返回原文兜底，宁留框架不发空
+        String rest = String.join("\n", java.util.Arrays.copyOfRange(lines, i, lines.length)).strip();
+        return rest.isEmpty() ? answer.strip() : rest;
     }
 
     record TargetConfig(Set<Long> ids, Map<String, Long> aliases) {}
