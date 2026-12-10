@@ -342,4 +342,74 @@ class RouterDmPollerTest {
         assertTrue(ph.contains("…"), "超长问题截断加省略号");
         assertNull(RouterDmPoller.placeholderText("  "));
     }
+
+    // ===== 12-11 B方案：白名单群轮询（用户身份，@我和@都回） =====
+
+    private static com.google.gson.JsonArray jarr(String json) {
+        return com.google.gson.JsonParser.parseString(json).getAsJsonArray();
+    }
+
+    @Test
+    void groupParserTriggersOnMentionMeAndAll() {
+        String gmsgs = "[{\"message_id\":\"om_g1\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@_user_1 明天能给我报价吗\","
+                + "\"mentions\":[{\"id\":\"" + OWNER + "\",\"key\":\"@_user_1\",\"name\":\"宁亦锡\"}]},"
+                + "{\"message_id\":\"om_g2\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@_all 周会改到三点\","
+                + "\"mentions\":[{\"id\":\"\",\"key\":\"@_all\",\"name\":\"所有人\"}]},"
+                + "{\"message_id\":\"om_g3\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},\"content\":\"随便聊聊\","
+                + "\"mentions\":[]},"
+                + "{\"message_id\":\"om_g4\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"" + OWNER + "\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@_user_1 自@\",\"mentions\":[{\"id\":\"" + OWNER + "\",\"name\":\"宁亦锡\"}]},"
+                + "{\"message_id\":\"om_g5\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@_user_1 \",\"mentions\":[{\"id\":\"" + OWNER + "\",\"name\":\"宁亦锡\"}]}]";
+        List<RouterDmPoller.DmAsk> asks = RouterDmPoller.parseGroupMentions("oc_g", jarr(gmsgs), OWNER);
+        assertEquals(2, asks.size(), "只回 @我(om_g1) 和 @(om_g2)；无@、自己发的、裸@ 都不回");
+        assertEquals("om_g1", asks.get(0).msgId());
+        assertEquals("明天能给我报价吗", asks.get(0).query(), "@词剥净");
+        assertTrue(asks.get(0).group());
+        assertEquals("om_g2", asks.get(1).msgId());
+        assertEquals("周会改到三点", asks.get(1).query());
+    }
+
+    @Test
+    void groupParserHandlesRenderedAtAllInText() {
+        String m = "[{\"message_id\":\"om_g6\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},\"content\":\"@所有人 注意发布窗口\"}]";
+        List<RouterDmPoller.DmAsk> asks = RouterDmPoller.parseGroupMentions("oc_g", jarr(m), OWNER);
+        assertEquals(1, asks.size(), "正文渲染形态的也算@所有人");
+        assertEquals("注意发布窗口", asks.get(0).query());
+    }
+
+    @Test
+    void pollOnceScansWhitelistedGroupChats() {
+        BotInstance router = routerOn();
+        router.setRouterAllChatIds("oc_group_x");
+        List<String[]> out = new ArrayList<>();
+        var p = harness(List.of(msgs(List.of("om_dm_empty"))), out, new ArrayList<>(), router);
+        p.cli = (args, to) -> {
+            if (args.contains("+chat-list")) return ok(chatsOne());
+            if (args.contains("oc_group_x")) return ok(groupMsgRound());
+            return ok(msgs(List.of()));
+        };
+        int queued = p.pollOnce();
+        assertEquals(1, queued, "白名单群里@yixi的消息应入队");
+        assertEquals("om_gd1", out.get(0)[0], "回复目标=该群消息");
+    }
+
+    private static String chatsOne() {
+        return "{\"ok\":true,\"data\":{\"chats\":[{\"chat_id\":\"oc_1\",\"p2p_target_type\":\"user\"}]}}";
+    }
+
+    private static String groupMsgRound() {
+        return "{\"ok\":true,\"data\":{\"messages\":[{\"message_id\":\"om_gd1\",\"msg_type\":\"text\",\"create_time\":\""
+                + NOW + "\",\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@_user_1 mews什么时候提测\","
+                + "\"mentions\":[{\"id\":\"" + OWNER + "\",\"key\":\"@_user_1\",\"name\":\"宁亦锡\"}]}]}}";
+    }
 }

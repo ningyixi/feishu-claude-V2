@@ -558,11 +558,10 @@ public class FeishuBotService {
         }
 
         if (instance.isRouterMode() && "group".equals(chatType)) {
-            RouterGate gate = decideRouterGate(instance.getRouterOwnerOpenId(), mentionedIds, senderType,
-                    isText ? text : null, chatId, Set.copyOf(KbCatalogService.splitCodes(instance.getRouterAllChatIds())));
-            if (gate.pass()) {
-                replyToRouterGroup(instance, openId, chatId, messageId, gate.query());
-            }
+            // 12-11 B方案：群代答改由 RouterDmPoller 用【yixi 用户身份】轮询白名单群（@我和@都回），
+            // 不再依赖机器人在群。此处必须吞掉 WS 群事件——否则将来把机器人拉进群后，
+            // 事件与轮询双通道并跑会重复代答同一条消息（seen 表只防轮询内部重）。
+            log.debug("[Router] 群事件由用户身份轮询接管，WS 忽略: chatId={}, msgId={}", chatId, messageId);
             return;
         }
 

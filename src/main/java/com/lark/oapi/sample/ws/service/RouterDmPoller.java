@@ -93,7 +93,9 @@ public class RouterDmPoller {
 
     // ===== 纯函数（单测钉死） =====
 
-    public record DmAsk(String chatId, String msgId, String senderOpenId, String query) {}
+    public record DmAsk(String chatId, String msgId, String senderOpenId, String query, boolean group) {
+        DmAsk(String chatId, String msgId, String senderOpenId, String query) { this(chatId, msgId, senderOpenId, query, false); }
+    }
 
     static List<String> chatListArgs() {
         return List.of("im", "+chat-list", "--types=p2p", "--sort", "active_time", "--page-size", "100",
@@ -132,9 +134,53 @@ public class RouterDmPoller {
             if (body == null) continue;
             String text = body.strip();
             if (!text.regionMatches(true, 0, "/ai", 0, 3)) continue;
-            out.add(new DmAsk(chatId, messageId, senderId, text.substring(3).strip()));
+            out.add(new DmAsk(chatId, messageId, senderId, text.substring(3).strip(), false));
         }
         return out;
+    }
+
+    /**
+     * 白名单群触发解析（12-11 B方案）：用【你的身份】轮询群消息，不依赖机器人在群。
+     * 人类发送者 + text 消息 + （@了 yixi[mention id=self] 或 @所有人）→ 剥@词后转发；
+     * 剥完为空（裸@问好）跳过。@所有人形态做防御性覆盖：mentions 的 @_all/空id/名称"所有人"
+     * 或正文含"@所有人"（无实群样本，宁多判不漏判——白名单本身就是用户显式授权）。
+     */
+    static List<DmAsk> parseGroupMentions(String chatId, JsonArray messages, String self) {
+        List<DmAsk> out = new ArrayList<>();
+        for (JsonElement el : messages) {
+            if (!el.isJsonObject()) continue;
+            JsonObject message = el.getAsJsonObject();
+            if ("true".equals(s(message, "deleted")) || !"text".equals(s(message, "msg_type"))) continue;
+            if (!(message.get("sender") instanceof JsonObject sender)) continue;
+            String senderId = s(sender, "id");
+            if (!senderId.startsWith("ou_") || senderId.equals(self) || "app".equals(s(sender, "sender_type"))) continue;
+            String body = extractText(s(message, "content"));
+            if (body == null) continue;
+            boolean hit = false;
+            StringBuilder cleaned = new StringBuilder(body);
+            if (message.has("mentions") && message.get("mentions").isJsonArray()) {
+                for (JsonElement mel : message.getAsJsonArray("mentions")) {
+                    if (!mel.isJsonObject()) continue;
+                    JsonObject mn = mel.getAsJsonObject();
+                    String id = s(mn, "id"), key = s(mn, "key"), name = s(mn, "name");
+                    if (id.equals(self)) hit = true;
+                    if (key.equals("@_all") || name.equals("所有人") || id.isEmpty()) hit = true;
+                    if (!name.isEmpty()) replaceAll(cleaned, "@" + name, " ");
+                }
+            }
+            if (body.contains("@所有人") || body.contains("@_all")) hit = true;
+            replaceAll(cleaned, "@_all", " ");
+            replaceAll(cleaned, "@所有人", " ");
+            for (int j = 0; j < 10; j++) replaceAll(cleaned, "@_user_" + j, " ");
+            String query = cleaned.toString().strip();
+            if (!hit || query.isEmpty()) continue;
+            out.add(new DmAsk(chatId, s(message, "message_id"), senderId, query, true));
+        }
+        return out;
+    }
+
+    private static void replaceAll(StringBuilder sb, String from, String to) {
+        int i; while ((i = sb.indexOf(from)) >= 0) sb.replace(i, i + from.length(), to);
     }
 
     /** content 可能是 JSON {"text":"…"} 或已渲染字符串，两种都吃 */
@@ -197,6 +243,20 @@ public class RouterDmPoller {
                 break;
             } catch (Exception e) {
                 error = "读取私聊消息失败：" + e.getMessage();
+            }
+        }
+        // 12-11 B方案：白名单群轮询（用户身份）——群里 @我 和 @所有人 都代答
+        for (String gid : KbCatalogService.splitCodes(router.getRouterAllChatIds())) {
+            if (!gid.startsWith("oc_")) continue;
+            try {
+                for (DmAsk ask : parseGroupMentions(gid, readItems(messagesArgs(gid, since), "messages", 15), self)) {
+                    if (enqueue(router, ask)) queued++;
+                }
+            } catch (RejectedExecutionException e) {
+                error = "代答队列已满，群消息将在后续扫描重试";
+                break;
+            } catch (Exception e) {
+                error = "读取群消息失败(" + gid + ")：" + e.getMessage();
             }
         }
         scanError = error;
@@ -262,7 +322,7 @@ public class RouterDmPoller {
                 try { ackFn.apply(ask.msgId(), placeholderText(ask.query())); } catch (Exception ignored) {}
             }
             text = ask.query().isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
-                    : dispatch.answer(router.getId(), "dm", ask.chatId(), ask.senderOpenId(), ask.query());
+                    : dispatch.answer(router.getId(), ask.group() ? "group" : "dm", ask.chatId(), ask.senderOpenId(), ask.query());
             String body = RouterDispatchService.replyBody(text);
             LarkUserSend.Result result = LarkUserSend.Result.fail("未发送");
             for (int i = 1; i <= SEND_ATTEMPTS; i++) {
