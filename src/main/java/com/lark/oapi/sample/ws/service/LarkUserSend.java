@@ -96,24 +96,34 @@ public final class LarkUserSend {
         return t.length() > 180 ? t.substring(0, 180) + "…" : t;
     }
 
-    private static volatile String cachedEntry;
+    private static volatile String cachedPrefix;
 
-    /** PATH 目录扫 node_modules/@larksuite/cli/scripts/run.js（npm 全局前缀），缓存找到的入口 */
-    static String cliEntry() {
-        String hit = cachedEntry;
-        if (hit != null) return hit;
-        String found = null;
+    /**
+     * lark-cli 调用前缀（12-10 exit=255 根因修复）：npm 薄壳 run.js 用 execFileSync 转发时
+     * 会把正文经 shell 语义再解析，| & < > 反引号 全被 cmd 吃掉（1.0.85/1.0.100 现网复锤，
+     * dry-run 亦炸）；真身 bin/lark-cli.exe 直调四类元字符全安全。优先 exe，缺失回退 node+run.js。
+     * 返回 "exe路径" 或 "node|run.js路径"（竖线仅内部编码用），空串=未安装。
+     */
+    static String[] cliPrefix() {
+        String hit = cachedPrefix;
+        if (hit != null) return hit.isEmpty() ? new String[0] : hit.split("\\|", 2);
+        String exe = "", js = "";
         String path = System.getenv("PATH");
         if (path != null) {
             for (String dir : path.split(File.pathSeparator)) {
                 if (dir.isBlank()) continue;
-                File f = new File(dir, "node_modules" + File.separator + "@larksuite"
-                        + File.separator + "cli" + File.separator + "scripts" + File.separator + "run.js");
-                if (f.isFile()) { found = f.getAbsolutePath(); break; }
+                File base = new File(dir, "node_modules" + File.separator + "@larksuite" + File.separator + "cli");
+                File e = new File(base, "bin" + File.separator + "lark-cli.exe");
+                if (exe.isEmpty() && e.isFile()) exe = e.getAbsolutePath();
+                File r = new File(base, "scripts" + File.separator + "run.js");
+                if (js.isEmpty() && r.isFile()) js = r.getAbsolutePath();
+                if (!exe.isEmpty()) break;
             }
         }
-        cachedEntry = found;
-        return found;
+        String[] prefix = !exe.isEmpty() ? new String[]{exe}
+                : (!js.isEmpty() ? new String[]{"node", js} : new String[0]);
+        cachedPrefix = prefix.length == 0 ? "" : String.join("|", prefix);
+        return prefix;
     }
 
     /**
@@ -195,11 +205,10 @@ public final class LarkUserSend {
     public static CliResult run(List<String> args, int timeoutSec) throws IOException {
         List<String> cmd = new ArrayList<>();
         if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
-            String entry = cliEntry();
-            if (entry == null) throw new IOException("未找到 lark-cli 的 Node 入口，请检查后端运行账号的 PATH");
-            cmd.add("node");
-            cmd.add(entry);
-            for (String arg : args) cmd.add(winArg(arg));
+            String[] prefix = cliPrefix();
+            if (prefix.length == 0) throw new IOException("未找到 lark-cli（bin/lark-cli.exe 或 scripts/run.js 均不在 PATH 覆盖），请检查后端运行账号");
+            cmd.addAll(java.util.Arrays.asList(prefix));
+            for (String arg : args) cmd.add(winArg(arg));   // exe 与 node 回退都需要：JDK 对 argv 内嵌引号不转义
         } else {
             cmd.add("lark-cli");
             cmd.addAll(args);
