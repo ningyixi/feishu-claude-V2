@@ -236,12 +236,32 @@ public class RouterDmPoller {
         return true;
     }
 
+    /** 送达重试（12-10 孙炫荣漏答复盘）：lark-cli 偶发崩溃（如 exit=255）不该吞掉整条代答。
+     *  "至多一次"防的是重复送达——未送达的重试不构成重复，最多 3 次、间隔 3s。 */
+    private static final int SEND_ATTEMPTS = 3;
+    static final long SEND_RETRY_MS = 3000;
+
     private void handleAsk(BotInstance router, DmAsk ask) {
+        String text = null;
         try {
-            String text = ask.query().isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
+            text = ask.query().isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
                     : dispatch.answer(router.getId(), "dm", ask.chatId(), ask.senderOpenId(), ask.query());
-            LarkUserSend.Result result = replyFn.apply(ask.msgId(), RouterDispatchService.replyBody(text));
-            if (!result.ok()) throw new IllegalStateException(result.brief());
+            String body = RouterDispatchService.replyBody(text);
+            LarkUserSend.Result result = LarkUserSend.Result.fail("未发送");
+            for (int i = 1; i <= SEND_ATTEMPTS; i++) {
+                result = replyFn.apply(ask.msgId(), body);
+                if (result.ok()) break;
+                log.warn("[RouterDm] 送达第{}/{}次失败: {} msgId={}", i, SEND_ATTEMPTS, result.brief(), ask.msgId());
+                if (i < SEND_ATTEMPTS) {
+                    try { Thread.sleep(SEND_RETRY_MS); }
+                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                }
+            }
+            if (!result.ok()) {
+                // 重试耗尽仍未送达：写进问答账（页面可见，不再只躺在日志里）
+                dispatch.recordSendFailure(router.getId(), ask.query(), "重试" + SEND_ATTEMPTS + "次仍未送达: " + result.brief());
+                throw new IllegalStateException(result.brief());
+            }
             replyError = "";
             processedTotal.incrementAndGet();
             log.info("[RouterDm] 已代答: msgId={}", ask.msgId());

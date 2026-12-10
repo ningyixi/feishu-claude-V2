@@ -207,6 +207,7 @@ public class RouterController {
             m.put("answer", r.getAnswer());
             m.put("targetName", r.getTargetName());
             m.put("answered", r.isAnswered());
+            m.put("sendError", r.getSendError());
             out.add(m);
         }
         return out;

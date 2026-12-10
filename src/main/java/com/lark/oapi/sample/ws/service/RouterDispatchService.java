@@ -101,6 +101,20 @@ public class RouterDispatchService {
         return new Outcome(reply.strip(), target.getName(), true);
     }
 
+    /** 送达失败回写最近一条账（12-10）：答案生成了但没发出去，页面上必须看得见 */
+    void recordSendFailure(Long routerId, String question, String error) {
+        try {
+            var row = qaLogs.findTop1ByRouterIdAndQuestionOrderByIdDesc(routerId, question == null ? "" : question)
+                    .orElse(null);
+            if (row == null) return;
+            String mark = error == null ? "发送失败" : error;
+            row.setSendError(mark.length() > 900 ? mark.substring(0, 900) + "…" : mark);
+            qaLogs.save(row);
+        } catch (RuntimeException e) {
+            System.err.println("[RouterQa] 送达失败回写异常: " + e.getMessage());
+        }
+    }
+
     /** 每次问答落一行账；任何异常吞掉（留档失败 ≠ 不回答） */
     private void recordQa(Long routerId, String channel, String sender, String question, Outcome out) {
         try {

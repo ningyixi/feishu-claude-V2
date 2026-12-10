@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import com.lark.oapi.sample.ws.model.entity.BotInstance;
 import com.lark.oapi.sample.ws.repository.BotInstanceRepository;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -273,4 +274,49 @@ class RouterDmPollerTest {
         assertEquals(0, p.pollOnce());
         assertEquals(0, replies.size());
     }
+
+    // ===== 12-10 送达重试：偶发发送失败不该吞掉代答（孙炫荣 10:10 漏答复盘） =====
+
+    @Test
+    void sendFailureRetriesUpToThreeTimesThenMarksLedger() {
+        var repo = mock(com.lark.oapi.sample.ws.repository.BotInstanceRepository.class);
+        BotInstance router = new BotInstance();
+        router.setId(99L); router.setRouterMode(true); router.setName("R"); router.setRouterOwnerOpenId(OWNER);
+        router.setEnabled(true);
+        when(repo.findAll()).thenReturn(List.of(router));
+        when(repo.findById(99L)).thenReturn(java.util.Optional.of(router));
+        var claudeSvc = mock(ClaudeCodeService.class);
+        when(claudeSvc.chatInLane(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn("答案");
+        String chats = "{\"ok\":true,\"data\":{\"chats\":[{\"chat_id\":\"oc_retry\",\"p2p_target_type\":\"user\"}]}}";
+
+        // 场景1：前2次失败第3次成功 → 送达成功且账上无 sendError
+        var qaLogs = mock(com.lark.oapi.sample.ws.repository.RouterQaLogRepository.class);
+        RouterDmPoller p = new RouterDmPoller(repo, new RouterDispatchService(repo, claudeSvc, mock(InstanceKnowledgePointers.class), qaLogs));
+        p.larkSelfId = () -> OWNER;
+        p.replies = Runnable::run;
+        final int[] calls = {0};
+        p.replyFn = (mid, body) -> { calls[0]++; return calls[0] >= 3 ? new LarkUserSend.Result(true, false, "") : LarkUserSend.Result.fail("exit=255 偶发崩溃"); };
+        p.cli = (args, to) -> new LarkUserSend.CliResult(args.contains("+chat-list") ? chats : MSGS, "", 0);
+        assertEquals(1, p.pollOnce());
+        assertEquals(3, calls[0], "前两次失败应重试到第三次");
+        var cap = ArgumentCaptor.forClass(com.lark.oapi.sample.ws.model.entity.RouterQaLog.class);
+        verify(qaLogs, atLeastOnce()).save(cap.capture());
+        assertTrue(cap.getAllValues().stream().allMatch(r -> r.getSendError().isEmpty()), "最终成功不应标记送达失败");
+
+        // 场景2：3次全失败 → 问答账上能看到 sendError
+        var qaLogs2 = mock(com.lark.oapi.sample.ws.repository.RouterQaLogRepository.class);
+        var logRow = new com.lark.oapi.sample.ws.model.entity.RouterQaLog();
+        logRow.setQuestion("hi");
+        when(qaLogs2.findTop1ByRouterIdAndQuestionOrderByIdDesc(anyLong(), anyString())).thenReturn(java.util.Optional.of(logRow));
+        RouterDmPoller p2 = new RouterDmPoller(repo, new RouterDispatchService(repo, claudeSvc, mock(InstanceKnowledgePointers.class), qaLogs2));
+        p2.larkSelfId = () -> OWNER;
+        p2.replies = Runnable::run;
+        p2.replyFn = (mid, body) -> LarkUserSend.Result.fail("持续崩溃");
+        p2.cli = (args, to) -> new LarkUserSend.CliResult(args.contains("+chat-list") ? chats : MSGS, "", 0);
+        p2.pollOnce();
+        assertTrue(logRow.getSendError().contains("持续崩溃"), "重试耗尽必须把送达失败写进问答账，实际=" + logRow.getSendError());
+    }
+
+    private static final String MSGS = "{\"ok\":true,\"data\":{\"messages\":[{\"message_id\":\"om_retry1\",\"msg_type\":\"text\",\"create_time\":\""
+            + NOW + "\",\"sender\":{\"id\":\"ou_asker\",\"id_type\":\"open_id\"},\"content\":\"{\\\"text\\\":\\\"/ai hi\\\"}\"}]}}";
 }

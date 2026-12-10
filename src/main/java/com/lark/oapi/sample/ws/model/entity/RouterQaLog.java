@@ -44,6 +44,10 @@ public class RouterQaLog {
     @Column(nullable = false)
     private boolean answered = true;
 
+    /** 送达失败原因（答案已生成但 lark-cli 发送最终失败时写入；String 列存量行 NULL 安全） */
+    @Column(name = "send_error", length = 1000, nullable = false)
+    private String sendError = "";
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 
@@ -66,6 +70,8 @@ public class RouterQaLog {
     public void setTargetName(String targetName) { this.targetName = targetName; }
     public boolean isAnswered() { return answered; }
     public void setAnswered(boolean answered) { this.answered = answered; }
+    public String getSendError() { return sendError == null ? "" : sendError; }
+    public void setSendError(String sendError) { this.sendError = sendError; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

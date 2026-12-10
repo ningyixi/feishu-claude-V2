@@ -267,6 +267,7 @@ export default function Router() {
                   <span className="hook-badge dim">{{ dm: '💬 私聊', group: '👥 群聊', simulation: '🧪 模拟' }[r.channel] || r.channel}</span>
                   <span>来自 <code>{r.sender}</code></span>
                   <span>→ {r.targetName}{!r.answered && ' · ⚠未实质回答'}</span>
+                  {r.sendError && <span data-qa-senderr style={{ color: '#dc2626' }}>✉ 送达失败：{r.sendError.slice(0, 80)}</span>}
                 </div>
                 <div style={{ marginTop: 4 }}><b>问：</b>{(r.question || '').slice(0, 400)}</div>
                 <div style={{ marginTop: 2, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}><b>答：</b>{(r.answer || '').slice(0, 600)}{(r.answer || '').length > 600 ? '…' : ''}</div>
