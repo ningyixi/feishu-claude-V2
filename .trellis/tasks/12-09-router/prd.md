@@ -95,3 +95,8 @@ router，由它直接把返回消息发到 @我 的那个会话里」。
 - 匹配示例：`/ai [采购助手] 查报价` 明确指定目标；`/ai 问一下采购助手报价` 匹配称呼。多目标、未知显式别名或已停用实例时回提示，不执行实例。简称相同的供应商可用完整实例名称区分。普通问题继续由 Router 自身回答。
 - 执行边界：从已配置目标取模型、沙箱、工作目录和知识库，按 Router、通道、会话、发件人、目标实例划分独立 Claude 会话。目标机器人无需在原会话中；发送使用原消息 ID。
 - 验证：`RouterDispatchServiceTest` 验证选择和会话隔离，`RouterDmPollerTest` 验证将目标回复写回原私聊消息，`router.spec.js` 验证配置回显和保存。显式别名优先于称呼匹配；句中偶然提到的别名不单独作为转发指令。
+
+## 追加交付（12-10）：问答账 b627a6b
+- 新表 router_qa_log，落账点在 RouterDispatchService.answer 唯一收口（三渠道全记，拦截也记 answered=false）；
+- GET/DELETE /api/router/qa + Router页📜记录卡；落账异常吞掉不断代答（双用例钉死）；
+- 现网验证：simulate 一问后端到端出现在 /api/router/qa。
