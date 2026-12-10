@@ -3,6 +3,7 @@ package com.lark.oapi.sample.ws.service;
 import com.lark.oapi.sample.ws.model.entity.BotInstance;
 import com.lark.oapi.sample.ws.repository.BotInstanceRepository;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
@@ -17,7 +18,8 @@ class RouterDispatchServiceTest {
     private final BotInstanceRepository instances = mock(BotInstanceRepository.class);
     private final ClaudeCodeService claude = mock(ClaudeCodeService.class);
     private final InstanceKnowledgePointers pointers = mock(InstanceKnowledgePointers.class);
-    private final RouterDispatchService dispatch = new RouterDispatchService(instances, claude, pointers);
+    private final com.lark.oapi.sample.ws.repository.RouterQaLogRepository qaLogs = mock(com.lark.oapi.sample.ws.repository.RouterQaLogRepository.class);
+    private final RouterDispatchService dispatch = new RouterDispatchService(instances, claude, pointers, qaLogs);
 
     @Test
     void matchesExplicitAndNaturalRequestsAndKeepsUnaddressedQuestionsOnRouter() {
@@ -112,5 +114,46 @@ class RouterDispatchServiceTest {
         instance.setId(id);
         instance.setRouterMode(router);
         return instance;
+    }
+
+    // ===== 12-10 问答账：answer 收口落账 =====
+
+    @Test
+    void answerRecordsQaLedgerWithSenderQuestionAnswerTarget() {
+        BotInstance router = instance(99L, true);
+        router.setName("Router");
+        when(instances.findById(99L)).thenReturn(java.util.Optional.of(router));
+        when(claude.chatInLane(anyString(), eq(99L), anyString(), anyString(), anyString(), any()))
+                .thenReturn("你好，我是yixi。");
+
+        String answer = dispatch.answer(99L, "dm", "oc_1", "ou_asker", "hello");
+        assertEquals("你好，我是yixi。", answer);
+
+        var captor = ArgumentCaptor.forClass(com.lark.oapi.sample.ws.model.entity.RouterQaLog.class);
+        verify(qaLogs).save(captor.capture());
+        var row = captor.getValue();
+        assertEquals("dm", row.getChannel());
+        assertEquals("ou_asker", row.getSender());
+        assertEquals("hello", row.getQuestion());
+        assertEquals("你好，我是yixi。", row.getAnswer());
+        assertEquals("Router", row.getTargetName());
+        assertTrue(row.isAnswered());
+    }
+
+    @Test
+    void ledgerRecordsBlockedOutcomeAndNeverBreaksReply() {
+        when(instances.findById(404L)).thenReturn(java.util.Optional.empty());
+        assertEquals(RouterDispatchService.UNAVAILABLE, dispatch.answer(404L, "group", "oc_9", "ou_x", "在吗"));
+        var captor = ArgumentCaptor.forClass(com.lark.oapi.sample.ws.model.entity.RouterQaLog.class);
+        verify(qaLogs).save(captor.capture());
+        assertFalse(captor.getValue().isAnswered());
+
+        org.mockito.Mockito.reset(qaLogs);
+        doThrow(new RuntimeException("db down")).when(qaLogs).save(any(com.lark.oapi.sample.ws.model.entity.RouterQaLog.class));
+        BotInstance router = instance(98L, true);
+        router.setName("R");
+        when(instances.findById(98L)).thenReturn(java.util.Optional.of(router));
+        when(claude.chatInLane(anyString(), eq(98L), anyString(), anyString(), anyString(), any())).thenReturn("照常答");
+        assertEquals("照常答", dispatch.answer(98L, "dm", "c", "s", "q"), "落账异常绝不阻断代答");
     }
 }

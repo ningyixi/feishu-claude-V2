@@ -34,12 +34,16 @@ public class RouterController {
 
     private final RouterDispatchService dispatch;
 
+    private final com.lark.oapi.sample.ws.repository.RouterQaLogRepository qaLogs;
+
     public RouterController(BotInstanceRepository instances, FeishuBotService feishuBotService,
-                            com.lark.oapi.sample.ws.service.RouterDmPoller dmPoller, RouterDispatchService dispatch) {
+                            com.lark.oapi.sample.ws.service.RouterDmPoller dmPoller, RouterDispatchService dispatch,
+                            com.lark.oapi.sample.ws.repository.RouterQaLogRepository qaLogs) {
         this.instances = instances;
         this.feishuBotService = feishuBotService;
         this.dmPoller = dmPoller;
         this.dispatch = dispatch;
+        this.qaLogs = qaLogs;
     }
 
     private BotInstance current() {
@@ -187,6 +191,31 @@ public class RouterController {
 
     private ResponseEntity<Map<String, String>> badTarget(String message) {
         return ResponseEntity.badRequest().body(Map.of("error", message));
+    }
+
+    /** 12-10 问答账：最近 200 条，新→旧 */
+    @GetMapping("/qa")
+    public java.util.List<Map<String, Object>> qa() {
+        java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (var r : qaLogs.findTop200ByOrderByIdDesc()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", r.getId());
+            m.put("createdAt", String.valueOf(r.getCreatedAt()));
+            m.put("channel", r.getChannel());
+            m.put("sender", r.getSender());
+            m.put("question", r.getQuestion());
+            m.put("answer", r.getAnswer());
+            m.put("targetName", r.getTargetName());
+            m.put("answered", r.isAnswered());
+            out.add(m);
+        }
+        return out;
+    }
+
+    @DeleteMapping("/qa")
+    public Map<String, Object> clearQa() {
+        qaLogs.deleteAll();
+        return Map.of("ok", true);
     }
 
     private ResponseEntity<String> err(String msg) {

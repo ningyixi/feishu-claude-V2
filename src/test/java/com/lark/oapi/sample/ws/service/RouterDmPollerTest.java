@@ -125,7 +125,7 @@ class RouterDmPollerTest {
         for (BotInstance target : targets) {
             when(repo.findById(target.getId())).thenReturn(Optional.of(target));
         }
-        RouterDispatchService dispatch = new RouterDispatchService(repo, claude, mock(InstanceKnowledgePointers.class));
+        RouterDispatchService dispatch = new RouterDispatchService(repo, claude, mock(InstanceKnowledgePointers.class), mock(com.lark.oapi.sample.ws.repository.RouterQaLogRepository.class));
         RouterDmPoller p = new RouterDmPoller(repo, dispatch, Clock.fixed(START, ZoneOffset.UTC));
         p.replies = Runnable::run;
         p.larkSelfId = () -> OWNER;   // pollOnce 排除"自己"用 lark 域 id（12-09 cross app 修复）

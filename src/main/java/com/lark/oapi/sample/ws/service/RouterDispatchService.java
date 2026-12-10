@@ -35,11 +35,14 @@ public class RouterDispatchService {
     private final BotInstanceRepository instances;
     private final ClaudeCodeService claude;
     private final InstanceKnowledgePointers pointers;
+    private final com.lark.oapi.sample.ws.repository.RouterQaLogRepository qaLogs;
 
-    RouterDispatchService(BotInstanceRepository instances, ClaudeCodeService claude, InstanceKnowledgePointers pointers) {
+    RouterDispatchService(BotInstanceRepository instances, ClaudeCodeService claude, InstanceKnowledgePointers pointers,
+                          com.lark.oapi.sample.ws.repository.RouterQaLogRepository qaLogs) {
         this.instances = instances;
         this.claude = claude;
         this.pointers = pointers;
+        this.qaLogs = qaLogs;
     }
 
     public record TargetOption(Long id, String name, boolean enabled) {}
@@ -65,18 +68,27 @@ public class RouterDispatchService {
 
     /** The origin is supplied by the transport. It never comes from the prompt. */
     String answer(Long routerId, String channel, String chatId, String sender, String question) {
+        Outcome out = answerInner(routerId, channel, chatId, sender, question);
+        recordQa(routerId, channel, sender, question, out);   // 记账失败绝不影响代答（recordQa 内吞异常）
+        return out.answer();
+    }
+
+    /** 代答结果 + 落账用元数据 */
+    record Outcome(String answer, String targetName, boolean answered) {}
+
+    private Outcome answerInner(Long routerId, String channel, String chatId, String sender, String question) {
         BotInstance router = instances.findById(routerId).filter(BotInstance::isRouterMode)
                 .filter(BotInstance::isEnabled).orElse(null);
-        if (router == null) return UNAVAILABLE;
+        if (router == null) return new Outcome(UNAVAILABLE, "（Router未配置）", false);
 
         TargetConfig config = parseTargets(router.getRouterTargets());
         Map<String, Set<Long>> aliases = config.ids().isEmpty() ? Map.of()
                 : withInstanceNames(config, instances.findAllById(config.ids()));
         Route route = resolve(aliases, question);
-        if (route.notice() != null) return route.notice();
+        if (route.notice() != null) return new Outcome(route.notice(), "（未转发）", false);
         BotInstance target = route.targetId() == null ? router : instances.findById(route.targetId())
                 .filter(instance -> instance.isEnabled() && !instance.isRouterMode()).orElse(null);
-        if (target == null) return "指定的实例当前不可用，请换一个实例或稍后再试。";
+        if (target == null) return new Outcome("指定的实例当前不可用，请换一个实例或稍后再试。", "（目标不可用）", false);
 
         String directory = target.getClaudeWorkingDir();
         if (directory == null || directory.isBlank()) directory = target.getShellWorkingDir();
@@ -84,8 +96,26 @@ public class RouterDispatchService {
         String input = InstanceKnowledgePointers.composePointers(pointers.buildSupplierPointers(target.getId()), prompt);
         String lane = String.join(":", "router", routerId.toString(), channel, chatId, sender, target.getId().toString());
         String reply = claude.chatInLane(lane, target.getId(), input, directory, target.getClaudeModel(), TurnListener.NOOP);
-        if (reply == null || reply.isBlank() || reply.startsWith("❌ Claude 对话失败:")) return UNAVAILABLE;
-        return reply.strip();
+        if (reply == null || reply.isBlank() || reply.startsWith("❌ Claude 对话失败:"))
+            return new Outcome(UNAVAILABLE, target.getName(), false);
+        return new Outcome(reply.strip(), target.getName(), true);
+    }
+
+    /** 每次问答落一行账；任何异常吞掉（留档失败 ≠ 不回答） */
+    private void recordQa(Long routerId, String channel, String sender, String question, Outcome out) {
+        try {
+            com.lark.oapi.sample.ws.model.entity.RouterQaLog row = new com.lark.oapi.sample.ws.model.entity.RouterQaLog();
+            row.setChannel(channel == null ? "dm" : channel);
+            row.setRouterId(routerId);
+            row.setSender(sender == null || sender.isBlank() ? "（未知）" : sender);
+            row.setQuestion(question == null ? "" : question);
+            row.setAnswer(out.answer());
+            row.setTargetName(out.targetName());
+            row.setAnswered(out.answered());
+            qaLogs.save(row);
+        } catch (RuntimeException e) {
+            System.err.println("[RouterQa] 问答落档失败（不影响代答）: " + e.getMessage());
+        }
     }
 
     static String replyBody(String answer) {

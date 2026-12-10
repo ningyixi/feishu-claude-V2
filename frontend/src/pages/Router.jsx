@@ -30,6 +30,7 @@ export default function Router() {
   const [toast, setToast] = useState(null)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [qa, setQa] = useState([])
   const [simQ, setSimQ] = useState('')
   const [simming, setSimming] = useState(false)
   const [simAnswer, setSimAnswer] = useState('')
@@ -41,6 +42,7 @@ export default function Router() {
     try { d = await (await fetch('/api/router')).json() } catch { say('读取配置失败'); return }
     setTargetOptions(Array.isArray(d.targetOptions) ? d.targetOptions : [])
     setPoll(d.dmPoll || {})   // 运行状态永远刷新（独立于表单，不受脏标记影响）
+    if (!dirtyRef.current || qa.length === 0) loadQa()
     if (dirtyRef.current) return   // 有未保存编辑：只动状态卡，不碰输入框
     const draft = readDraft()
     setForm({
@@ -59,6 +61,12 @@ export default function Router() {
     })
     setDirty(!!draft)
     dirtyRef.current = !!draft
+  }
+
+  function loadQa() { fetch('/api/router/qa').then(r => r.json()).then(d => Array.isArray(d) && setQa(d)).catch(() => {}) }
+  async function clearQa() {
+    await fetch('/api/router/qa', { method: 'DELETE' })
+    setQa([]); say('已清空问答记录')
   }
 
   useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t) }, [])
@@ -242,6 +250,31 @@ export default function Router() {
         </div>
         {simAnswer && <pre data-router-simout style={{ marginTop: 10, fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'rgba(0,0,0,.04)', padding: 10, borderRadius: 8 }}>{simAnswer}</pre>}
       </div>
+
+      {form.exists && (
+        <div className="card" style={{ padding: '12px 16px', marginTop: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 700 }}>📜 问答记录（{qa.length} 条{qa.length >= 200 ? '，最多显示200' : ''}）</span>
+            <span style={{ flex: 1 }} />
+            {qa.length > 0 && <button className="btn" style={{ fontSize: 11, padding: '2px 10px' }} data-qa-clear onClick={clearQa}>清空</button>}
+          </div>
+          {qa.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '8px 0' }}>还没有问答。别人私聊你发 /ai…、群里 @你，或点上面的模拟，都会记在这里。</div>}
+          <div data-qa-list style={{ maxHeight: 340, overflow: 'auto' }}>
+            {qa.map(r => (
+              <div key={r.id} data-qa-row style={{ borderBottom: '1px solid var(--border, #eee)', padding: '8px 2px', fontSize: 12.5 }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-dim)', fontSize: 11.5 }}>
+                  <span>{String(r.createdAt || '').slice(5, 16).replace('T', ' ')}</span>
+                  <span className="hook-badge dim">{{ dm: '💬 私聊', group: '👥 群聊', simulation: '🧪 模拟' }[r.channel] || r.channel}</span>
+                  <span>来自 <code>{r.sender}</code></span>
+                  <span>→ {r.targetName}{!r.answered && ' · ⚠未实质回答'}</span>
+                </div>
+                <div style={{ marginTop: 4 }}><b>问：</b>{(r.question || '').slice(0, 400)}</div>
+                <div style={{ marginTop: 2, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}><b>答：</b>{(r.answer || '').slice(0, 600)}{(r.answer || '').length > 600 ? '…' : ''}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {form.exists && (
         <div className="card" style={{ padding: '12px 16px', marginTop: 16, fontSize: 12.5 }}>
