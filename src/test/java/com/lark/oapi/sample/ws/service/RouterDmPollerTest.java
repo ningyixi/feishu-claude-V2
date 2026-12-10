@@ -140,6 +140,7 @@ class RouterDmPollerTest {
             throw new AssertionError(args);
         };
         p.replyFn = (msgId, body) -> { replies.add(new String[]{msgId, body}); return new LarkUserSend.Result(true, false, ""); };
+        p.ackFn = (msgId, body) -> new LarkUserSend.Result(true, false, "");   // 占位默认吞掉，单独用例再挂捕获
         return p;
     }
 
@@ -319,4 +320,26 @@ class RouterDmPollerTest {
 
     private static final String MSGS = "{\"ok\":true,\"data\":{\"messages\":[{\"message_id\":\"om_retry1\",\"msg_type\":\"text\",\"create_time\":\""
             + NOW + "\",\"sender\":{\"id\":\"ou_asker\",\"id_type\":\"open_id\"},\"content\":\"{\\\"text\\\":\\\"/ai hi\\\"}\"}]}}";
+
+    // ===== 12-10 占位秒回 =====
+
+    @Test
+    void ackPlaceholderSentOncePerAskBeforeAnswer() {
+        List<String[]> acks = new ArrayList<>();
+        var p = harness(List.of(msgs(List.of("om_ack1"))), new ArrayList<>(), new ArrayList<>(), routerOn());
+        p.ackFn = (id, body) -> { acks.add(new String[]{id, body}); return new LarkUserSend.Result(true, false, ""); };
+        assertEquals(1, p.pollOnce());
+        assertEquals(1, acks.size(), "占位秒回应恰好一条");
+        assertEquals("om_ack1", acks.get(0)[0]);
+        assertTrue(acks.get(0)[1].startsWith("🤔 收到"), "占位文案");
+    }
+
+    @Test
+    void placeholderIsShortQuotedAndSuffixed() {
+        assertEquals("🤔 收到，正在查「看看mews的实时接口的测试要求」，稍等～", RouterDmPoller.placeholderText("看看mews的实时接口的测试要求"));
+        String longQ = "这个".repeat(30);
+        String ph = RouterDmPoller.placeholderText(longQ);
+        assertTrue(ph.contains("…"), "超长问题截断加省略号");
+        assertNull(RouterDmPoller.placeholderText("  "));
+    }
 }

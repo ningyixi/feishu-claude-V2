@@ -65,6 +65,9 @@ public class RouterDmPoller {
     /** 回复接缝：单测绝不能真发消息 */
     java.util.function.BiFunction<String, String, LarkUserSend.Result> replyFn = LarkUserSend::replyMarkdown;
 
+    /** 占位秒回接缝（12-10）：best-effort 独立通道，不参与重试/送达判定 */
+    java.util.function.BiFunction<String, String, LarkUserSend.Result> ackFn = LarkUserSend::replyMarkdown;
+
     private final LinkedHashMap<String, Boolean> seen = new LinkedHashMap<>(64, 0.75f, false) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> e) { return size() > 2000; }
     };
@@ -241,9 +244,23 @@ public class RouterDmPoller {
     private static final int SEND_ATTEMPTS = 3;
     static final long SEND_RETRY_MS = 3000;
 
+    /** 占位秒回文案（12-10 现网实证：调研型问题 Claude 要跑 5 分钟，提问者全程无反馈） */
+    static String placeholderText(String query) {
+        if (query == null || query.isBlank()) return null;
+        String q = query.strip().replace(String.valueOf(chr10()), " ");
+        if (q.length() > 24) q = q.substring(0, 24) + "…";
+        return "🤔 收到，正在查「" + q + "」，稍等～";
+    }
+
+    private static char chr10() { return (char) 10; }
+
     private void handleAsk(BotInstance router, DmAsk ask) {
         String text = null;
         try {
+            // 先占位秒回（长任务可见性）；占位失败不影响正答
+            if (!ask.query().isEmpty()) {
+                try { ackFn.apply(ask.msgId(), placeholderText(ask.query())); } catch (Exception ignored) {}
+            }
             text = ask.query().isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
                     : dispatch.answer(router.getId(), "dm", ask.chatId(), ask.senderOpenId(), ask.query());
             String body = RouterDispatchService.replyBody(text);
