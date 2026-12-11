@@ -68,7 +68,12 @@ public class RouterDispatchService {
 
     /** The origin is supplied by the transport. It never comes from the prompt. */
     String answer(Long routerId, String channel, String chatId, String sender, String question) {
-        Outcome out = answerInner(routerId, channel, chatId, sender, question);
+        return answer(routerId, channel, chatId, sender, question, List.of());
+    }
+
+    /** 12-11 多模态：imgPaths=已下载到本地磁盘的图片绝对路径（Claude Read 工具可读） */
+    String answer(Long routerId, String channel, String chatId, String sender, String question, List<String> imgPaths) {
+        Outcome out = answerInner(routerId, channel, chatId, sender, question, imgPaths);
         recordQa(routerId, channel, sender, question, out);   // 记账失败绝不影响代答（recordQa 内吞异常）
         return out.answer();
     }
@@ -76,7 +81,7 @@ public class RouterDispatchService {
     /** 代答结果 + 落账用元数据 */
     record Outcome(String answer, String targetName, boolean answered) {}
 
-    private Outcome answerInner(Long routerId, String channel, String chatId, String sender, String question) {
+    private Outcome answerInner(Long routerId, String channel, String chatId, String sender, String question, List<String> imgPaths) {
         BotInstance router = instances.findById(routerId).filter(BotInstance::isRouterMode)
                 .filter(BotInstance::isEnabled).orElse(null);
         if (router == null) return new Outcome(UNAVAILABLE, "（Router未配置）", false);
@@ -95,6 +100,9 @@ public class RouterDispatchService {
         String prompt = "〔Router 代答〕请以 yixi 的身份直接回答飞书提问，只输出回复正文本身："
                 + "禁止添加\"飞书回复内容\"\"可直接发出\"之类的框架语或说明，禁止开头放 --- 分隔线，"
                 + "禁止解释你在做什么。内容应能独立阅读。\n问题：" + route.question();
+        if (!imgPaths.isEmpty()) {
+            prompt = prompt + "\n〔附件〕用户随消息发了 " + imgPaths.size() + " 张图片，已存本地，用 Read 工具查看后结合图片回答：" + String.join("；", imgPaths);
+        }
         String input = InstanceKnowledgePointers.composePointers(pointers.buildSupplierPointers(target.getId()), prompt);
         String lane = String.join(":", "router", routerId.toString(), channel, chatId, sender, target.getId().toString());
         String reply = claude.chatInLane(lane, target.getId(), input, directory, target.getClaudeModel(), TurnListener.NOOP);

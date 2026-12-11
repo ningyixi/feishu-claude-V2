@@ -68,6 +68,14 @@ public class RouterDmPoller {
     /** 占位秒回接缝（12-10）：best-effort 独立通道，不参与重试/送达判定 */
     java.util.function.BiFunction<String, String, LarkUserSend.Result> ackFn = LarkUserSend::replyMarkdown;
 
+    /** 图片下载接缝（12-11 多模态）：msgId+img_key → 本地绝对路径；单测替换 */
+    TriFunction imgDl = LarkUserSend::downloadMessageImage;
+
+    @FunctionalInterface
+    interface TriFunction {
+        String apply(String messageId, String fileKey) throws java.io.IOException;
+    }
+
     private final LinkedHashMap<String, Boolean> seen = new LinkedHashMap<>(64, 0.75f, false) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> e) { return size() > 2000; }
     };
@@ -93,9 +101,13 @@ public class RouterDmPoller {
 
     // ===== 纯函数（单测钉死） =====
 
-    public record DmAsk(String chatId, String msgId, String senderOpenId, String query, boolean group) {
-        DmAsk(String chatId, String msgId, String senderOpenId, String query) { this(chatId, msgId, senderOpenId, query, false); }
+    public record DmAsk(String chatId, String msgId, String senderOpenId, String query, boolean group, List<String> imgKeys) {
+        DmAsk(String chatId, String msgId, String senderOpenId, String query) { this(chatId, msgId, senderOpenId, query, false, List.of()); }
+        DmAsk(String chatId, String msgId, String senderOpenId, String query, boolean group) { this(chatId, msgId, senderOpenId, query, group, List.of()); }
     }
+
+    /** post(富文本)渲染串里的图片内联标记 */
+    static final java.util.regex.Pattern POST_IMG = java.util.regex.Pattern.compile("!\\[[^\\]]*\\]\\((img_[A-Za-z0-9_.-]+)\\)");
 
     static List<String> chatListArgs() {
         return List.of("im", "+chat-list", "--types=p2p", "--sort", "active_time", "--page-size", "100",
@@ -123,7 +135,9 @@ public class RouterDmPoller {
         for (JsonElement el : messages) {
             if (!el.isJsonObject()) continue;
             JsonObject message = el.getAsJsonObject();
-            if ("true".equals(s(message, "deleted")) || !"text".equals(s(message, "msg_type"))) continue;
+            if ("true".equals(s(message, "deleted"))) continue;
+            String mtype = s(message, "msg_type");
+            if (!mtype.equals("text") && !mtype.equals("post")) continue;   // 12-11 post=富文本(文字+图)
             if (!(message.get("sender") instanceof JsonObject sender)) continue;
             String senderId = s(sender, "id");
             if (!senderId.startsWith("ou_") || senderId.equals(self) || !"open_id".equals(s(sender, "id_type"))
@@ -132,9 +146,14 @@ public class RouterDmPoller {
             if (!messageId.startsWith("om_")) continue;
             String body = extractText(s(message, "content"));
             if (body == null) continue;
-            String text = body.strip();
+            List<String> imgKeys = mtype.equals("post") ? postImgKeys(body) : List.of();
+            String text = stripPostImgs(body).strip();
+            if (!text.regionMatches(true, 0, "/ai", 0, 3) && "post".equals(mtype)) {
+                int nl = text.indexOf(10);   // post 渲染串首行常是标题：/ai 在第二行开头同样算触发
+                if (nl > 0 && text.substring(nl + 1).regionMatches(true, 0, "/ai", 0, 3)) text = text.substring(nl + 1);
+            }
             if (!text.regionMatches(true, 0, "/ai", 0, 3)) continue;
-            out.add(new DmAsk(chatId, messageId, senderId, text.substring(3).strip(), false));
+            out.add(new DmAsk(chatId, messageId, senderId, text.substring(3).strip(), false, imgKeys));
         }
         return out;
     }
@@ -150,12 +169,16 @@ public class RouterDmPoller {
         for (JsonElement el : messages) {
             if (!el.isJsonObject()) continue;
             JsonObject message = el.getAsJsonObject();
-            if ("true".equals(s(message, "deleted")) || !"text".equals(s(message, "msg_type"))) continue;
+            if ("true".equals(s(message, "deleted"))) continue;
+            String mtype = s(message, "msg_type");
+            if (!mtype.equals("text") && !mtype.equals("post")) continue;   // 12-11 富文本图文混排
             if (!(message.get("sender") instanceof JsonObject sender)) continue;
             String senderId = s(sender, "id");
             if (!senderId.startsWith("ou_") || senderId.equals(self) || "app".equals(s(sender, "sender_type"))) continue;
             String body = extractText(s(message, "content"));
             if (body == null) continue;
+            List<String> gImgs = mtype.equals("post") ? postImgKeys(body) : List.of();
+            body = stripPostImgs(body);
             boolean hit = false;
             StringBuilder cleaned = new StringBuilder(body);
             if (message.has("mentions") && message.get("mentions").isJsonArray()) {
@@ -174,9 +197,21 @@ public class RouterDmPoller {
             for (int j = 0; j < 10; j++) replaceAll(cleaned, "@_user_" + j, " ");
             String query = cleaned.toString().strip();
             if (!hit || query.isEmpty()) continue;
-            out.add(new DmAsk(chatId, s(message, "message_id"), senderId, query, true));
+            out.add(new DmAsk(chatId, s(message, "message_id"), senderId, query, true, gImgs));
         }
         return out;
+    }
+
+    /** post 渲染串抽出全部 img_key */
+    static List<String> postImgKeys(String rendered) {
+        List<String> keys = new ArrayList<>();
+        var m = POST_IMG.matcher(rendered);
+        while (m.find() && keys.size() < 6) keys.add(m.group(1));
+        return keys;
+    }
+
+    static String stripPostImgs(String rendered) {
+        return POST_IMG.matcher(rendered).replaceAll(" ");
     }
 
     private static void replaceAll(StringBuilder sb, String from, String to) {
@@ -321,8 +356,15 @@ public class RouterDmPoller {
             if (!ask.query().isEmpty()) {
                 try { ackFn.apply(ask.msgId(), placeholderText(ask.query())); } catch (Exception ignored) {}
             }
-            text = ask.query().isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
-                    : dispatch.answer(router.getId(), ask.group() ? "group" : "dm", ask.chatId(), ask.senderOpenId(), ask.query());
+            List<String> imgPaths = new ArrayList<>();
+            for (String key : ask.imgKeys()) {
+                if (imgPaths.size() >= 4) break;   // 单条最多带 4 图，防爆上下文
+                try { imgPaths.add(imgDl.apply(ask.msgId(), key)); }
+                catch (Exception e) { log.warn("[RouterDm] 图片下载失败 key={}: {}", key, e.getMessage()); }
+            }
+            String effQ = ask.query().isEmpty() ? "（用户只发了图片，请看图作答）" : ask.query();
+            text = ask.query().isEmpty() && imgPaths.isEmpty() ? "在 /ai 后面带上你想问的内容就行～"
+                    : dispatch.answer(router.getId(), ask.group() ? "group" : "dm", ask.chatId(), ask.senderOpenId(), effQ, imgPaths);
             String body = RouterDispatchService.replyBody(text);
             LarkUserSend.Result result = LarkUserSend.Result.fail("未发送");
             for (int i = 1; i <= SEND_ATTEMPTS; i++) {
@@ -336,7 +378,7 @@ public class RouterDmPoller {
             }
             if (!result.ok()) {
                 // 重试耗尽仍未送达：写进问答账（页面可见，不再只躺在日志里）
-                dispatch.recordSendFailure(router.getId(), ask.query(), "重试" + SEND_ATTEMPTS + "次仍未送达: " + result.brief());
+                dispatch.recordSendFailure(router.getId(), ask.query().isEmpty() ? "（用户只发了图片，请看图作答）" : ask.query(), "重试" + SEND_ATTEMPTS + "次仍未送达: " + result.brief());
                 throw new IllegalStateException(result.brief());
             }
             replyError = "";

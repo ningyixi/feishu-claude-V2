@@ -131,6 +131,39 @@ public final class LarkUserSend {
      * open_id 按应用隔离（12-09 现网 "open_id cross app" 教训）：私聊轮询排除自己、自测消息
      * 发送目标都必须用这个值——而不是 Router 配置里（机器人应用作用域）的 open_id。
      */
+
+    /**
+     * 下载消息内图片资源（12-11 多模态代答）：lark-cli 要求 --output 为 cwd 相对路径
+     * （绝对/.. 被拒），返回其响应里的 saved_path 绝对路径；按文件魔数修正扩展名
+     * （Claude Read 工具按后缀路由解码器）。失败抛 IOException。
+     */
+    public static String downloadMessageImage(String messageId, String fileKey) throws java.io.IOException {
+        String safe = (messageId + "_" + fileKey).replaceAll("[^A-Za-z0-9_.-]", "_");
+        if (safe.length() > 120) safe = safe.substring(0, 120);
+        List<String> args = List.of("im", "+messages-resources-download",
+                "--message-id", messageId, "--file-key", fileKey, "--type", "image",
+                "--output", "router-img" + "/" + safe + ".img", "--as", "user", "--format", "json");
+        CliResult r = run(args, 25);
+        Result st = classify(r.stdout(), r.stderr(), r.exit());
+        if (!st.ok()) throw new java.io.IOException("图片下载失败: " + st.brief());
+        com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(r.stdout()).getAsJsonObject();
+        String path = o.getAsJsonObject("data").get("saved_path").getAsString();
+        java.nio.file.Path src = java.nio.file.Path.of(path);
+        byte[] head = new byte[12];
+        int len;
+        try (var in = new java.io.FileInputStream(src.toFile())) { len = in.read(head); }
+        if (len < 4) throw new java.io.IOException("图片文件过小: " + path);
+        String ext;
+        if ((head[0] & 0xff) == 0x89) ext = ".png";
+        else if ((head[0] & 0xff) == 0xFF && (head[1] & 0xff) == 0xD8) ext = ".jpg";
+        else if (head[0] == 'G' && head[1] == 'I' && head[2] == 'F') ext = ".gif";
+        else if (head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F') ext = ".webp";
+        else ext = ".png";
+        java.nio.file.Path dst = java.nio.file.Path.of(path.substring(0, path.length() - 4) + ext);
+        java.nio.file.Files.move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return dst.toAbsolutePath().toString();
+    }
+
     public static String authUserOpenId() {
         try {
             return requireAuthUserOpenId();

@@ -412,4 +412,59 @@ class RouterDmPollerTest {
                 + "\"content\":\"@_user_1 mews什么时候提测\","
                 + "\"mentions\":[{\"id\":\"" + OWNER + "\",\"key\":\"@_user_1\",\"name\":\"宁亦锡\"}]}]}}";
     }
+
+    // ===== 12-11 多模态：文字+图片(post) =====
+
+    @Test
+    void postParserExtractsTextAndImageKeys() {
+        String rendered = "标题行\n/ai 这张图是什么颜色![Image](img_v3_a1)中间![Image](img_v3_b2)";
+        assertEquals(java.util.List.of("img_v3_a1", "img_v3_b2"), RouterDmPoller.postImgKeys(rendered));
+        assertTrue(RouterDmPoller.stripPostImgs(rendered).contains("这张图是什么颜色"), "剥图留文");
+        assertFalse(RouterDmPoller.stripPostImgs(rendered).contains("img_v3"), "图标记全剥净");
+    }
+
+    @Test
+    void dmPostWithImageTriggersAndSendsLocalPathsToClaude() {
+        List<String[]> out = new ArrayList<>();
+        List<String> prompts = new ArrayList<>();
+        String postMsg = "[{\"message_id\":\"om_post1\",\"msg_type\":\"post\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"周报\n/ai 这个报错什么意思![Image](img_err01)\"}]";
+        var p = harness(List.of("{\"ok\":true,\"data\":{\"messages\":" + postMsg + "}}"), out, prompts, routerOn());
+        p.imgDl = (mid, key) -> "D:/data/router-img/" + mid + "-" + key + ".png";
+        assertEquals(1, p.pollOnce(), "post未触发? status=" + p.status());
+        assertEquals("om_post1", out.get(0)[0]);
+        assertTrue(prompts.get(0).contains("这个报错什么意思"), "标题行不干扰问题提取: " + prompts.get(0));
+        assertTrue(prompts.get(0).contains("img_err01.png"), "本地图片路径注入提示词");
+        assertTrue(prompts.get(0).contains("Read 工具"), "指引 Claude 读图");
+    }
+
+    @Test
+    void dmPostImageOnlyStillAnswers() {
+        List<String[]> out = new ArrayList<>();
+        List<String> prompts = new ArrayList<>();
+        String postMsg = "[{\"message_id\":\"om_post2\",\"msg_type\":\"post\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"/ai ![Image](img_only1)\"}]";
+        var p = harness(List.of("{\"ok\":true,\"data\":{\"messages\":" + postMsg + "}}"), out, prompts, routerOn());
+        p.imgDl = (mid, key) -> "D:/x/" + key + ".png";
+        assertEquals(1, p.pollOnce());
+        assertTrue(prompts.get(0).contains("只发了图片") || prompts.get(0).contains("img_only1.png"), "只发图也要作答");
+    }
+
+    @Test
+    void groupPostMentionTriggersWithImages() {
+        List<String[]> out = new ArrayList<>();
+        BotInstance router = routerOn();
+        router.setRouterAllChatIds("oc_gpost");
+        var p = harness(List.of(msgs(List.of("om_none"))), out, new ArrayList<>(), router);
+        String gp = "{\"ok\":true,\"data\":{\"messages\":[{\"message_id\":\"om_gp\",\"msg_type\":\"post\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@宁亦锡 看下这个界面![Image](img_gp1)\","
+                + "\"mentions\":[{\"id\":\"" + OWNER + "\",\"name\":\"宁亦锡\"}]}]}}";
+        p.cli = (args, to) -> args.contains("+chat-list") ? ok(chatsOne()) : (args.contains("oc_gpost") ? ok(gp) : ok(msgs(List.of())));
+        p.imgDl = (mid, key) -> "D:/g/" + key + ".png";
+        assertEquals(1, p.pollOnce(), "群里富文本@我+图 应触发");
+        assertEquals("om_gp", out.get(0)[0]);
+    }
 }
