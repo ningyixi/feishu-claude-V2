@@ -2,8 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 
 /**
  * Router（12-09-router）：公共 AI 入口机器人配置页。
- * 语义（12-11 B方案）：群代答 = 用户身份轮询【群白名单】——列出的群里 @yixi 和 @所有人 都代答，
- *  白名单外的群一律不回（机器人不需要在任何群里）；
+ * 语义（12-11 B方案；12-12 收敛）：群代答 = 用户身份轮询【群白名单】——列出的群里仅 @yixi 代答
+ *  （@所有人 一律不回，白名单外不回；机器人不需要在任何群里）；私聊仍需 /ai 前缀触发；
  * 别人私聊 yixi 且以 "/ai" 开头 → 代答。回复一律以 yixi 账号发送，结尾缀"（ai自动回复）"。
  *
  * 未保存草稿保护（12-09 用户反馈"填了内容切页面再回来全没了"）：
@@ -196,7 +196,7 @@ export default function Router() {
         </Field>
 
         <Field label="群聊白名单（群 chat_id，逗号分隔）"
-          hint="只轮询这里列出的群：群里 @yixi 或 @所有人 都会以你的账号代答；白名单外的群完全不回。无需把机器人拉进群">
+          hint="只轮询这里列出的群：群里 @yixi（不用带 /ai）会以你的账号代答；@所有人 不回；白名单外的群完全不回。无需把机器人拉进群">
           <textarea className="form-input" rows={2} data-router-allchats value={form.routerAllChatIds}
             onChange={e => upd({ routerAllChatIds: e.target.value })}
             placeholder="oc_xxxxxxxx, oc_yyyyyyyy" style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }} />

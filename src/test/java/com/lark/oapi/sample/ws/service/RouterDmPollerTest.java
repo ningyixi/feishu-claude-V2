@@ -369,21 +369,30 @@ class RouterDmPollerTest {
                 + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
                 + "\"content\":\"@_user_1 \",\"mentions\":[{\"id\":\"" + OWNER + "\",\"name\":\"宁亦锡\"}]}]";
         List<RouterDmPoller.DmAsk> asks = RouterDmPoller.parseGroupMentions("oc_g", jarr(gmsgs), OWNER);
-        assertEquals(2, asks.size(), "只回 @我(om_g1) 和 @(om_g2)；无@、自己发的、裸@ 都不回");
+        assertEquals(1, asks.size(), "12-12 语义：只回真@我(om_g1)；@所有人(om_g2)、无@、自己发的、裸@ 都不回");
         assertEquals("om_g1", asks.get(0).msgId());
         assertEquals("明天能给我报价吗", asks.get(0).query(), "@词剥净");
         assertTrue(asks.get(0).group());
-        assertEquals("om_g2", asks.get(1).msgId());
-        assertEquals("周会改到三点", asks.get(1).query());
     }
 
     @Test
-    void groupParserHandlesRenderedAtAllInText() {
+    void renderedAtAllAloneNeverTriggers() {
         String m = "[{\"message_id\":\"om_g6\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
                 + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},\"content\":\"@所有人 注意发布窗口\"}]";
+        assertEquals(0, RouterDmPoller.parseGroupMentions("oc_g", jarr(m), OWNER).size(),
+                "12-12 用户明确要求：@所有人 即便在白名单群也不代答");
+    }
+
+    @Test
+    void atAllPlusAtMeStillTriggersOnMe() {
+        String m = "[{\"message_id\":\"om_g7\",\"msg_type\":\"text\",\"create_time\":\"" + NOW + "\","
+                + "\"sender\":{\"id\":\"ou_friend\",\"id_type\":\"open_id\"},"
+                + "\"content\":\"@所有人 @_user_1 顺便帮看下发布窗口\","
+                + "\"mentions\":[{\"id\":\"\",\"key\":\"@_all\",\"name\":\"所有人\"},"
+                + "{\"id\":\"" + OWNER + "\",\"key\":\"@_user_1\",\"name\":\"宁亦锡\"}]}]";
         List<RouterDmPoller.DmAsk> asks = RouterDmPoller.parseGroupMentions("oc_g", jarr(m), OWNER);
-        assertEquals(1, asks.size(), "正文渲染形态的也算@所有人");
-        assertEquals("注意发布窗口", asks.get(0).query());
+        assertEquals(1, asks.size(), "既@所有人又@我 → 因@我而回");
+        assertEquals("顺便帮看下发布窗口", asks.get(0).query());
     }
 
     @Test

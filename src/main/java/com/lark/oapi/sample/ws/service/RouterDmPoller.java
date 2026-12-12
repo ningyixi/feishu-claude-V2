@@ -159,10 +159,10 @@ public class RouterDmPoller {
     }
 
     /**
-     * 白名单群触发解析（12-11 B方案）：用【你的身份】轮询群消息，不依赖机器人在群。
-     * 人类发送者 + text 消息 + （@了 yixi[mention id=self] 或 @所有人）→ 剥@词后转发；
-     * 剥完为空（裸@问好）跳过。@所有人形态做防御性覆盖：mentions 的 @_all/空id/名称"所有人"
-     * 或正文含"@所有人"（无实群样本，宁多判不漏判——白名单本身就是用户显式授权）。
+     * 白名单群触发解析（12-11 B方案；12-12 语义收敛：仅 @yixi 本人触发，无需 /ai）：
+     * 人类发送者 + text/post + mention id==self（真@到我）→ 剥@词后转发；
+     * @所有人一律不回（用户明确要求——广播公告不是提问，即便是白名单群）；
+     * 剥完为空（裸@问好）跳过。
      */
     static List<DmAsk> parseGroupMentions(String chatId, JsonArray messages, String self) {
         List<DmAsk> out = new ArrayList<>();
@@ -185,13 +185,11 @@ public class RouterDmPoller {
                 for (JsonElement mel : message.getAsJsonArray("mentions")) {
                     if (!mel.isJsonObject()) continue;
                     JsonObject mn = mel.getAsJsonObject();
-                    String id = s(mn, "id"), key = s(mn, "key"), name = s(mn, "name");
-                    if (id.equals(self)) hit = true;
-                    if (key.equals("@_all") || name.equals("所有人") || id.isEmpty()) hit = true;
+                    String id = s(mn, "id"), name = s(mn, "name");
+                    if (id.equals(self)) hit = true;   // 12-12: 仅真@到我触发；@所有人不回
                     if (!name.isEmpty()) replaceAll(cleaned, "@" + name, " ");
                 }
             }
-            if (body.contains("@所有人") || body.contains("@_all")) hit = true;
             replaceAll(cleaned, "@_all", " ");
             replaceAll(cleaned, "@所有人", " ");
             for (int j = 0; j < 10; j++) replaceAll(cleaned, "@_user_" + j, " ");

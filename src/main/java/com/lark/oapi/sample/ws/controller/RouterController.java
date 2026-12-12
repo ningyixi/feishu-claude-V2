@@ -119,7 +119,7 @@ public class RouterController {
         if (isNew && (r.getFeishuAppSecret() == null || r.getFeishuAppSecret().isBlank()))
             return err("新建 Router 必须填写 feishuAppSecret");
         r.setRouterOwnerOpenId(owner);
-        // @所有人 白名单群（12-09 用户要求）：仅 oc_ 开头合法，逗号拼接；大群@所有人默认绝不代答
+        // 群轮询白名单（12-11/12-12 语义）：仅 oc_ 开头合法逗号拼接；名单内群里 @yixi 才代答，@所有人 一律不回
         java.util.List<String> allIds = new java.util.ArrayList<>();
         for (String c : str(b, "routerAllChatIds").split(",")) {
             String v = c.trim();
