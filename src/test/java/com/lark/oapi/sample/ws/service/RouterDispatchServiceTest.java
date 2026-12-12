@@ -21,6 +21,42 @@ class RouterDispatchServiceTest {
     private final com.lark.oapi.sample.ws.repository.RouterQaLogRepository qaLogs = mock(com.lark.oapi.sample.ws.repository.RouterQaLogRepository.class);
     private final RouterDispatchService dispatch = new RouterDispatchService(instances, claude, pointers, qaLogs);
 
+    @org.junit.jupiter.api.AfterEach
+    void closeTransport() {
+        dispatch.closeTransport();
+    }
+
+    @Test
+    void localProbeAcceptsPausedTargetsWithoutModelOrLedgerAndRejectsInvalidIds() throws Exception {
+        BotInstance paused = instance(7L, false);
+        paused.setEnabled(false);
+        when(instances.findById(7L)).thenReturn(Optional.of(paused));
+        when(instances.findById(1L)).thenReturn(Optional.of(instance(1L, true)));
+        var api = new com.lark.oapi.sample.ws.controller.RouterController(instances, null, null, dispatch, qaLogs);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String id : List.of("-1", "0", "1.1", "null", "\"7\"", "9223372036854775808")) {
+            assertEquals(400, api.checkA2a(json.readTree("{\"targetId\":" + id + "}")).getStatusCode().value());
+        }
+        verifyNoInteractions(instances);
+        assertEquals(true, api.checkA2a(json.readTree("{\"targetId\":7}")).getBody().get("ok"));
+        assertFalse(paused.isEnabled());
+        assertFalse(dispatch.checkA2a(1L));
+        assertFalse(dispatch.checkA2a(99L));
+        verifyNoInteractions(claude, pointers, qaLogs);
+        verify(instances, never()).save(any());
+    }
+
+    @Test
+    void revokedGrantFailsClosedBeforeClaudeAndRecordsOneFailedTurn() {
+        BotInstance configured = instance(1L, true);
+        configured.setRouterTargets("7: Buyer");
+        when(instances.findById(1L)).thenReturn(Optional.of(configured)).thenReturn(Optional.of(instance(1L, true)));
+        when(instances.findById(7L)).thenReturn(Optional.of(instance(7L, false)));
+        assertEquals(RouterDispatchService.UNAVAILABLE, dispatch.answer(1L, "dm", "c", "s", "[Buyer] hello"));
+        verifyNoInteractions(claude);
+        verify(qaLogs).save(argThat(row -> !row.isAnswered()));
+    }
+
     @Test
     void matchesExplicitAndNaturalRequestsAndKeepsUnaddressedQuestionsOnRouter() {
         Map<String, Set<Long>> targets = RouterDispatchService.withInstanceNames(
@@ -82,12 +118,12 @@ class RouterDispatchServiceTest {
         when(claude.chatInLane(anyString(), eq(7L), anyString(), eq("/target-workspace"),
                 eq("target-model"), eq(TurnListener.NOOP))).thenReturn("报价已确认");
 
-        assertEquals("报价已确认", dispatch.answer(1L, "dm", "oc_dm", "ou_alice", "[采购助手] 请查报价"));
+        assertEquals("报价已确认", dispatch.answer(1L, "dm", "oc_dm", "ou_alice", "[采购助手] 请查报价", List.of("/local/image.jpg")));
         assertEquals("报价已确认", dispatch.answer(1L, "group", "oc_group", "ou_alice", "问一下采购助手报价"));
         assertEquals("报价已确认", dispatch.answer(1L, "group", "oc_group", "ou_bob", "[采购助手] 报价"));
 
         verify(claude).chatInLane(eq("router:1:dm:oc_dm:ou_alice:7"), eq(7L),
-                argThat(text -> text.contains("问题：请查报价") && text.contains("目标知识指针")), eq("/target-workspace"),
+                argThat(text -> text.contains("问题：请查报价") && text.contains("目标知识指针") && text.contains("/local/image.jpg")), eq("/target-workspace"),
                 eq("target-model"), eq(TurnListener.NOOP));
         verify(claude).chatInLane(eq("router:1:group:oc_group:ou_alice:7"), eq(7L), anyString(),
                 eq("/target-workspace"), eq("target-model"), eq(TurnListener.NOOP));

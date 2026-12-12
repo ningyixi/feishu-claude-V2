@@ -115,6 +115,13 @@ class RouterDmPollerTest {
 
     // ===== pollOnce 状态机 =====
 
+    private final List<RouterDispatchService> dispatchers = new ArrayList<>();
+
+    @org.junit.jupiter.api.AfterEach
+    void closeTransports() {
+        dispatchers.forEach(RouterDispatchService::closeTransport);
+    }
+
     private RouterDmPoller harness(List<String> msgRounds, List<String[]> replies,
                                    List<String> claudePrompts, BotInstance router, BotInstance... targets) {
         BotInstanceRepository repo = mock(BotInstanceRepository.class);
@@ -127,6 +134,7 @@ class RouterDmPollerTest {
             when(repo.findById(target.getId())).thenReturn(Optional.of(target));
         }
         RouterDispatchService dispatch = new RouterDispatchService(repo, claude, mock(InstanceKnowledgePointers.class), mock(com.lark.oapi.sample.ws.repository.RouterQaLogRepository.class));
+        dispatchers.add(dispatch);
         RouterDmPoller p = new RouterDmPoller(repo, dispatch, Clock.fixed(START, ZoneOffset.UTC));
         p.replies = Runnable::run;
         p.larkSelfId = () -> OWNER;   // pollOnce 排除"自己"用 lark 域 id（12-09 cross app 修复）

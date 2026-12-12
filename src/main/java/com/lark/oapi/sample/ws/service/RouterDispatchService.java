@@ -32,6 +32,7 @@ public class RouterDispatchService {
     private static final Pattern ROLE_PREFIX = Pattern.compile("^(?:(?:" + ROLE + ")" + NAME_GAP + ")+");
     private static final Pattern ROLE_SUFFIX = Pattern.compile("(?:" + NAME_GAP + "(?:" + ROLE + "))+$");
 
+    private final RouterA2aTransport a2a = new RouterA2aTransport();
     private final BotInstanceRepository instances;
     private final ClaudeCodeService claude;
     private final InstanceKnowledgePointers pointers;
@@ -45,6 +46,11 @@ public class RouterDispatchService {
         this.qaLogs = qaLogs;
     }
 
+    @jakarta.annotation.PreDestroy
+    void closeTransport() {
+        a2a.close();
+    }
+
     public record TargetOption(Long id, String name, boolean enabled) {}
 
     public List<TargetOption> options() {
@@ -53,6 +59,17 @@ public class RouterDispatchService {
                 .sorted(Comparator.comparing(BotInstance::getId))
                 .map(instance -> new TargetOption(instance.getId(), instance.getName(), instance.isEnabled()))
                 .toList();
+    }
+
+    /** Protocol-only probe. No user-supplied question or model execution, even for enabled instances. */
+    public boolean checkA2a(long targetId) {
+        if (targetId <= 0 || instances.findById(targetId).filter(t -> !t.isRouterMode()).isEmpty()) return false;
+        String result = a2a.send(targetId, "ping", text -> {
+            if (!"ping".equals(text)) return null;
+            return instances.findById(targetId).filter(t -> !t.isRouterMode())
+                    .map(t -> "pong:" + t.getId()).orElse(null);
+        });
+        return ("pong:" + targetId).equals(result);
     }
 
     public void validateTargets(String config) {
@@ -95,20 +112,34 @@ public class RouterDispatchService {
                 .filter(instance -> instance.isEnabled() && !instance.isRouterMode()).orElse(null);
         if (target == null) return new Outcome("指定的实例当前不可用，请换一个实例或稍后再试。", "（目标不可用）", false);
 
+        String lane = String.join(":", "router", routerId.toString(), channel, chatId, sender, target.getId().toString());
+        String reply = route.targetId() == null
+                ? runAgent(router, lane, route.question(), imgPaths)
+                : a2a.send(target.getId(), route.question(), text -> {
+                    // Recheck the saved grants on receipt. A removal or pause must win over an in-flight route.
+                    boolean allowed = instances.findById(routerId).filter(BotInstance::isRouterMode)
+                            .filter(BotInstance::isEnabled)
+                            .map(r -> parseTargets(r.getRouterTargets()).ids().contains(target.getId())).orElse(false);
+                    if (!allowed) return null;
+                    return instances.findById(target.getId()).filter(t -> t.isEnabled() && !t.isRouterMode())
+                            .map(t -> runAgent(t, lane, text, imgPaths)).orElse(null);
+                });
+        if (reply == null || reply.isBlank() || reply.startsWith("❌ Claude 对话失败:"))
+            return new Outcome(UNAVAILABLE, target.getName(), false);
+        return new Outcome(reply.strip(), target.getName(), true);
+    }
+
+    private String runAgent(BotInstance target, String lane, String question, List<String> imgPaths) {
         String directory = target.getClaudeWorkingDir();
         if (directory == null || directory.isBlank()) directory = target.getShellWorkingDir();
         String prompt = "〔Router 代答〕请以 yixi 的身份直接回答飞书提问，只输出回复正文本身："
                 + "禁止添加\"飞书回复内容\"\"可直接发出\"之类的框架语或说明，禁止开头放 --- 分隔线，"
-                + "禁止解释你在做什么。内容应能独立阅读。\n问题：" + route.question();
+                + "禁止解释你在做什么。内容应能独立阅读。\n问题：" + question;
         if (!imgPaths.isEmpty()) {
             prompt = prompt + "\n〔附件〕用户随消息发了 " + imgPaths.size() + " 张图片，已存本地，用 Read 工具查看后结合图片回答：" + String.join("；", imgPaths);
         }
         String input = InstanceKnowledgePointers.composePointers(pointers.buildSupplierPointers(target.getId()), prompt);
-        String lane = String.join(":", "router", routerId.toString(), channel, chatId, sender, target.getId().toString());
-        String reply = claude.chatInLane(lane, target.getId(), input, directory, target.getClaudeModel(), TurnListener.NOOP);
-        if (reply == null || reply.isBlank() || reply.startsWith("❌ Claude 对话失败:"))
-            return new Outcome(UNAVAILABLE, target.getName(), false);
-        return new Outcome(reply.strip(), target.getName(), true);
+        return claude.chatInLane(lane, target.getId(), input, directory, target.getClaudeModel(), TurnListener.NOOP);
     }
 
     /** 送达失败回写最近一条账（12-10）：答案生成了但没发出去，页面上必须看得见 */

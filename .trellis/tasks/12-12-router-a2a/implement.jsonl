@@ -1,0 +1,3 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Service boundaries and tests"}
+{"file":".trellis/spec/frontend/floating-ui.md","reason":"Drawers and drafts"}
+{"file":".trellis/spec/frontend/index.md","reason":"Browser checks"}

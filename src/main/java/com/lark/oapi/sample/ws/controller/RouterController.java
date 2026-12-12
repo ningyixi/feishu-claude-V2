@@ -1,5 +1,6 @@
 package com.lark.oapi.sample.ws.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -149,6 +150,18 @@ public class RouterController {
         out.put("ok", true);
         out.put("id", r.getId());
         return ResponseEntity.ok(out);
+    }
+
+    @PostMapping("/a2a-check")
+    public ResponseEntity<Map<String, Object>> checkA2a(@RequestBody(required = false) JsonNode body) {
+        JsonNode id = body == null ? null : body.get("targetId");
+        if (id == null || !id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("ok", false, "brief", "请选择有效的实例 ID"));
+        }
+        boolean ok = dispatch.checkA2a(id.longValue());
+        return ResponseEntity.ok(Map.of("ok", ok, "brief", ok
+                ? "本地 A2A 协议往返成功。未调用模型、发送飞书消息或修改启用状态。"
+                : "本地 A2A 检测失败，请确认目标实例仍存在且不是 Router。"));
     }
 
     /** 连通性自检：以yixi账号给自己发一条测试消息（验证 lark-cli 用户身份链路，不经 Claude） */
