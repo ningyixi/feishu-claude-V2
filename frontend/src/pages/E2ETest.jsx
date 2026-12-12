@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './TaskPages.css'
 import Toast from '../components/ui/Toast'
 import { Surface, useConfirm, useQueryParam, useFormSaved } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef, useCallback } from 'react'
@@ -382,22 +384,24 @@ export default function E2ETest() {
   const unreadOf = t => t.id === activeTaskId ? 0 : Math.max(0, (t.messageCount || 0) - (lastRead[t.id] ?? 0))
 
   return (
-    <div className={'e2e-shell' + (mobileChat ? ' show-chat' : '') + (taskInfo && showSide ? ' with-side' : '')}>
+    <>
+      <header className="task-toolbar">
+        <h1 className="page-title">协同测试</h1>
+        <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
+          <Icon name="plus" size={16}/>新建群聊
+        </button>
+      </header>
+    <div className={'e2e-shell'  + (mobileChat ? ' show-chat' : '') + (taskInfo && showSide ? ' with-side' : '')}>
       {/* 左：群聊列表（按最近活动排序，未读红点） */}
       <aside className="card e2e-list">
         <div className="e2e-list-head">
-          <h1 className="page-title" style={{ margin: 0, fontSize: 15 }}>🧪 E2E 群聊</h1>
-          <button className="btn btn-primary" style={{ fontSize: 12.5, padding: '4px 10px' }}
-            onClick={() => setShowCreate(true)}>+ 新建群聊</button>
-        </div>
-        <div style={{ padding: '0 10px 8px' }}>
-          <input className="form-input e2e-search" placeholder="🔍 搜索需求 / 成员 / 消息" value={search}
+          <input className="form-input e2e-search" aria-label="搜索群聊" placeholder="搜索需求、成员或消息" value={search}
             onChange={e => setSearch(e.target.value)} />
         </div>
         <div className="e2e-list-items">
           {sorted.length === 0 && (
             <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-dim)', fontSize: 12.5 }}>
-              {tasks.length ? '没有匹配的群聊' : '还没有群聊，点「+ 新建群聊」开始'}
+              {tasks.length ? '没有匹配的群聊' : '还没有群聊'}
             </div>
           )}
           {sorted.map(({ t, at }) => {
@@ -412,7 +416,7 @@ export default function E2ETest() {
                 </div>
                 <div className="e2e-item-main">
                   <div className="e2e-item-row">
-                    <span className="e2e-item-title">{t.requirement || t.id}</span>
+                    <button className="e2e-item-title">{t.requirement || t.id}</button>
                     <span className="e2e-item-time">{fmtRel(at)}</span>
                   </div>
                   <div className="e2e-item-row">
@@ -431,7 +435,7 @@ export default function E2ETest() {
       {/* 中：当前群聊（消息独立滚动、输入框固定底部） */}
       <div className="e2e-main">
         <div className="card chat-area" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 0, marginBottom: 0 }}>
-          <div className="chat-header" style={{ padding: '7px 14px' }}>
+          {activeTaskId && <div className="chat-header" style={{ padding: '7px 14px' }}>
             <button className="btn e2e-back" onClick={() => setMobileChat(false)} data-tooltip="返回群聊列表" aria-label="返回群聊列表">‹ 返回</button>
             {taskInfo ? (
               <>
@@ -457,24 +461,20 @@ export default function E2ETest() {
                 <button className="btn" style={{ fontSize: 12, padding: '3px 10px', color: 'var(--error)' }}
                   onClick={e => handleDelete(taskInfo.id, e)}>删除</button>
               </>
-            ) : <span style={{ color: 'var(--text-dim)', fontSize: 13 }}>选择或新建一个群聊任务开始</span>}
-          </div>
+            ) : <span style={{ color: 'var(--text-dim)', fontSize: 13 }}>正在加载群聊…</span>}
+          </div>}
 
           <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
             {!activeTaskId && (
-              <div className="chat-empty">
-                <div style={{ fontSize: 40, marginBottom: 12 }}>🧪</div>
-                <div>新建群聊任务：指定 👨‍💻程序员、🧪测试设计师、⚙️执行者 三个实例</div>
-                <div style={{ fontSize: 12, marginTop: 8, color: 'var(--text-dim)', lineHeight: 1.8 }}>
-                  成员使用自己与飞书对话的同一会话（上下文延续）<br />
-                  设计师独立设计用例 → 执行者真实运行 → 失败自动反馈程序员修复 → 重测（最多N轮）<br />
-                  结束后结果推送到飞书
-                </div>
+              <div className="chat-empty task-idle">
+                <Icon name="e2e" size={34}/>
+                <strong>选择群聊或新建测试</strong>
+                <p>为程序员、测试设计师和执行者分配实例，协作完成测试与修复。成员沿用飞书会话，结束后结果推送到飞书。</p>
               </div>
             )}
             {activeTaskId && turns.filter(Boolean).length === 0 && (
               <div className="chat-empty">
-                <div style={{ fontSize: 32, marginBottom: 10 }}>💬</div>
+                <Icon name="chat" size={32}/>
                 <div>在下方输入测试指令启动流水线，例如：</div>
                 <div className="chat-example">开始端到端测试，重点验证并发场景和异常处理</div>
               </div>
@@ -552,7 +552,7 @@ export default function E2ETest() {
       {showCreate && (
         <Surface kind="page" onClose={() => setShowCreate(false)} form>
           <div className="modal-box" style={{ maxWidth: 1500, width: 'min(1500px, 96vw)' }} onClick={ev => ev.stopPropagation()}>
-            <div className="modal-title">🧪 新建 E2E 测试群聊任务</div>
+            <div className="modal-title">新建 E2E 测试群聊任务</div>
             <CreatePanel instances={instances} onClose={() => setShowCreate(false)}
               onCreated={async (id) => { setShowCreate(false); await loadTasks(); openTask(id) }}
               setModal={setModal} showToast={showToast} />
@@ -574,6 +574,7 @@ export default function E2ETest() {
       )}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
+    </>
   )
 }
 

@@ -1,0 +1,52 @@
+.work-index { container-type: inline-size; overflow-wrap: anywhere; }
+.work-heading, .work-actions, .work-card-title, .work-heading .btn {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.work-heading { justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.work-heading .page-title { margin: 0; }
+.work-heading .btn { gap: 5px; }
+.work-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 16px; }
+.work-grid > * { min-width: 0; }
+.work-grid .emp-avatar { background: var(--brand-soft); }
+.work-grid .emp-stat { font-weight: 500; border-radius: 0; padding: 0 8px 0 0; font-variant-numeric: tabular-nums; }
+.work-index .hook-badge {
+  max-width: 100%;
+  white-space: normal;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px;
+  border: none;
+  padding: 3px 7px;
+}
+.work-index .hook-badge[role=button] { color: var(--brand); background: var(--brand-soft); }
+.work-open, .work-runs, .work-index [data-hook-search-clear] {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+.work-open { min-width: 0; flex: auto; text-align: left; font-size: 16px; font-weight: 600; }
+.work-open:hover { color: var(--brand); }
+.work-empty { margin: 0 auto; padding: 64px 16px; max-width: 480px; text-align: center; color: var(--ink-2); }
+.work-done { color: var(--ok); font-size: 13px; }
+.work-index .work-hook { min-width: 0; padding: 18px 20px; }
+.work-hook code { white-space: normal; }
+.work-actions { min-width: 0; max-width: 100%; }
+.work-runs { gap: 4px; min-height: 28px; color: var(--brand); font-size: 13px; }
+.work-runs[aria-expanded=true] svg { transform: rotate(90deg); }
+.work-table { max-width: 100%; overflow-x: auto; }
+.work-index .directory-search { width: min(100%, 380px); }
+.work-index [data-hook-search]::-webkit-search-cancel-button { appearance: none; }
+.work-index [data-hook-search-clear] { color: var(--ink-2); min-height: 28px; }
+@container (max-width: 640px) {
+  .work-index .work-hook { padding: 16px; }
+  .work-hook .work-actions { gap: 6px; }
+  .work-hook .work-actions .btn { min-height: 36px; }
+  .work-index .directory-search { width: 100%; }
+}

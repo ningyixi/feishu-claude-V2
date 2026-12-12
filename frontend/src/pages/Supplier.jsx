@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './WorkIndex.css'
 import Toast from '../components/ui/Toast'
 import { Surface, useConfirm, DraftPage, useDirtyValue } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef } from 'react'
@@ -74,40 +76,35 @@ function JobList({ onOpen, onCreate, onWorkflows, showToast }) {
   }
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
-        <div>
-          <h1 className="page-title" style={{ margin: 0 }}>供应商接入工作台</h1>
-          <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
-            每个工作 = 一条供应商接入流水线：沿工作流节点推进，实例帮你干活，点完成变绿，全部完成即结项
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn" onClick={onWorkflows}>🛠 工作流模板</button>
-          <button className="btn btn-primary" onClick={onCreate}>+ 新建工作</button>
+    <div className="work-index">
+      <div className="work-heading">
+        <h1 className="page-title">供应商工作台</h1>
+        <div className="work-actions">
+          <button className="btn" onClick={onWorkflows}><Icon name="supplier" size={16}/>工作流模板</button>
+          <button className="btn btn-primary" onClick={onCreate}><Icon name="plus" size={16}/>新建工作</button>
         </div>
       </div>
-
       {jobs.length === 0 && (
-        <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-          还没有进行中的接入工作。点「+ 新建工作」开始。
+        <div className="work-empty">
+          暂无接入工作。新建工作后，可按工作流节点跟进供应商接入。
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 14 }}>
+      <div className="work-grid">
         {jobs.map(j => {
           const done = j.status === 'COMPLETED'
           return (
             <div key={j.id} className="card job-card" onClick={() => onOpen(j.id)} style={{ cursor: 'pointer', padding: '16px 18px', marginBottom: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 15, fontWeight: 700, flex: 1 }}>{done ? '🏆' : '🚀'} {j.name}</span>
+              <div className="work-card-title">
+                <button className="work-open">{j.name}</button>
+                {done && <span className="work-done">已完成</span>}
                 <span className="hook-badge">{j.mode === 'API' ? 'API 供应商' : 'CM 供应商'}</span>
-                <CreatorBadge id={j.createdByEmployeeId} name={j.createdByEmployeeName} dim />
+                <span className="hook-badge dim" tabIndex={0} data-tooltip={j.createdByEmployeeId ? '由数字员工创建' : '由管理员创建'}>{j.createdByEmployeeId ? j.createdByEmployeeName || '员工 #' + j.createdByEmployeeId : 'admin'}</span>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 8, lineHeight: 1.9 }}>
-                <div>供应商: {j.supplierName || '—'}{j.supplierCode ? ` (ID: ${j.supplierCode})` : ''}</div>
-                <div>知识表示: {j.knowledgeMode || 'TEXT'} · 执行实例: {instName(j.instanceId)} · 当前节点: {j.currentNodeId || (done ? '已完成' : '—')}</div>
-                <div>更新: {String(j.updatedAt || '').replace('T', ' ').substring(5, 16)}</div>
+              <div style={{ fontSize: 13, color: 'var(--text-dim)', marginTop: 8, lineHeight: 1.8 }}>
+                <div>供应商　{j.supplierName || '—'}{j.supplierCode ? ` (ID: ${j.supplierCode})` : ''}</div>
+                <div>知识库　{j.knowledgeMode || 'TEXT'} · 执行实例　{instName(j.instanceId)} · 当前节点　{j.currentNodeId || (done ? '已完成' : '—')}</div>
+                {j.updatedAt && <div>更新于 {String(j.updatedAt).replace('T', ' ').substring(5, 16)}</div>}
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
                 <button className="btn" style={{ fontSize: 12, padding: '2px 10px', color: 'var(--error)' }} onClick={e => remove(j, e)}>删除</button>

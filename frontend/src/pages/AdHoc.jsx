@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './TaskPages.css'
 import Toast from '../components/ui/Toast'
 import { useConfirm, DraftPage } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef, memo } from 'react'
@@ -56,29 +58,24 @@ export default function AdHoc() {
 
   return (
     <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: '1rem', flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 240 }}>
-          <h1 className="page-title" style={{ margin: 0 }}>临时需求</h1>
-          <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
-            手动模式：建任务不用先传文档——创建后在里面添加材料（只登记），点「解析 / 抓取所选材料」才抓取，点「编译 LLM Wiki」才编译；对话框全程可用。与飞书私聊绑定实例是同一个会话。
-          </div>
-        </div>
-        {!creating && <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>+ 新建任务</button>}
-      </div>
+      <header className="task-toolbar">
+        <h1 className="page-title">临时需求</h1>
+        {!creating && <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>
+          <Icon name="plus" size={16}/>新建任务
+        </button>}
+      </header>
 
-      <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-        <div style={{ flex: '0 0 250px', minWidth: 220 }}>
-          <TaskListPane selectedId={creating ? null : taskId}
-            onSelect={id => setRoute({ task: String(id) })}
-            onCreate={() => setRoute({ view: 'create' })}
-            showToast={showToast} />
-        </div>
-        <div style={{ flex: '1 1 480px', minWidth: 0 }}>
+      <div className="task-columns">
+        <TaskListPane selectedId={creating ? null : taskId}
+          onSelect={id => setRoute({ task: String(id) })} showToast={showToast} />
+        <div>
           {creating && <CreateTask onDone={id => setRoute(id ? { task: String(id) } : {})} showToast={showToast} />}
           {!creating && taskId && <TaskDetail key={taskId} taskId={taskId} onDeleted={() => setRoute({})} showToast={showToast} />}
           {!creating && !taskId && (
-            <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-              从左侧选择一个任务，或点「+ 新建任务」：只要任务名和绑定实例就能建——材料进任务后再添加，解析与编译 Wiki 都由你点按钮触发；任何时候都能在对话框说话。
+            <div className="task-idle">
+              <Icon name="adhoc" size={34}/>
+              <strong>选择任务或新建任务</strong>
+              <p>绑定实例后即可对话，消息与飞书私聊共享上下文。材料可稍后添加，解析和编译 Wiki 都需手动启动。</p>
             </div>
           )}
         </div>
@@ -90,7 +87,7 @@ export default function AdHoc() {
 
 // ===== 左侧任务列表 =====
 
-function TaskListPane({ selectedId, onSelect, onCreate, showToast }) {
+function TaskListPane({ selectedId, onSelect, showToast }) {
   const confirmAction = useConfirm()
   const [tasks, setTasks] = useState([])
 
@@ -111,23 +108,20 @@ function TaskListPane({ selectedId, onSelect, onCreate, showToast }) {
   }
 
   return (
-    <div className="card" style={{ padding: 10 }}>
-      <div style={{ fontSize: 12.5, fontWeight: 700, padding: '4px 6px 8px' }}>任务（{tasks.length}）</div>
-      {tasks.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '8px 6px' }}>还没有任务，点右上「+ 新建任务」。</div>}
+    <div className="card task-index">
+      <h2>任务（{tasks.length}）</h2>
+      {tasks.length === 0 && <div className="empty">还没有任务</div>}
       {tasks.map(t => {
         const ready = t.status === 'READY'
         const failed = !!t.error
         return (
-          <div key={t.id} onClick={() => onSelect(t.id)}
-            style={{ cursor: 'pointer', padding: '8px 10px', borderRadius: 8, marginBottom: 4, background: selectedId === t.id ? 'rgba(37,99,235,.08)' : undefined, border: selectedId === t.id ? '1px solid rgba(37,99,235,.3)' : '1px solid transparent' }}>
+          <div key={t.id} onClick={() => onSelect(t.id)} className={'task-row' + (selectedId === t.id ? ' selected' : '')}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 13, fontWeight: 600, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {ready ? '✅' : failed ? '⚠️' : '🛰️'} {t.name}
-              </span>
-              <button className="btn" style={{ fontSize: 11, padding: '1px 8px', color: 'var(--error)', flexShrink: 0 }} onClick={e => remove(t, e)}>删除</button>
+              <button className="task-row-name" aria-current={selectedId === t.id ? 'true' : undefined}>{t.name}</button>
+              <button className="task-remove" aria-label={`删除任务 ${t.name}`} onClick={e => remove(t, e)}><Icon name="trash" size={15}/></button>
             </div>
-            <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 3 }}>
-              {t.blocked && <span style={{ color: '#b45309', fontWeight: 700, marginRight: 6 }}>⏸ 待你确认</span>}
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 3 }}>
+              {t.blocked && <span style={{ color: 'var(--warn)', fontWeight: 700, marginRight: 6 }}>待你确认</span>}
               {failed ? <span style={{ color: 'var(--error)' }}>失败，可重试本段</span> : (TASK_STATUS_LABEL[t.status] || t.status)}
               {!ready && !failed && t.running && <span className="spinner" style={{ width: 8, height: 8, marginLeft: 6 }} />}
               <span style={{ marginLeft: 6 }}>{String(t.updatedAt || '').replace('T', ' ').substring(5, 16)}</span>
@@ -135,7 +129,6 @@ function TaskListPane({ selectedId, onSelect, onCreate, showToast }) {
           </div>
         )
       })}
-      <button className="btn" style={{ width: '100%', marginTop: 6, fontSize: 12 }} onClick={onCreate}>+ 新建任务</button>
     </div>
   )
 }
@@ -308,7 +301,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
   const wiki = detail.wiki || {}
   // 12-04：对齐工作台 SupplierWikiPanel——已有版本时按钮明示「更新 / 重建」，
   // 不再是看起来只属于首次的「编译」（用户问"重新编辑 wiki 的按钮在哪"的可发现性根因）
-  const wikiBtnLabel = wiki.revision != null ? '🔁 更新 / 重建 Wiki' : '🕸 编译 LLM Wiki'
+  const wikiBtnLabel = wiki.revision != null ? '更新 / 重建 Wiki' : '编译 LLM Wiki'
 
   return (
     <div>
@@ -437,7 +430,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
 
         {/* MS5 脏提示（只提示不动手）：材料变更（新增/重新解析）后常驻，等用户自己点编译 */}
         {(detail.pendingMaterialCount || 0) > 0 && (
-          <div data-wiki-rebuilding style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: '#b45309' }}>
+          <div data-wiki-rebuilding style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: 'var(--warn)' }}>
             ⚠️ 有 {detail.pendingMaterialCount} 项材料变更（新增/重新解析）尚未编译进 Wiki —— 点「{wikiBtnLabel}」生效
             {Array.isArray(detail.pendingMaterialTitles) && detail.pendingMaterialTitles.length > 0
               ? `（涉及：${detail.pendingMaterialTitles.slice(0, 5).join('、')}${detail.pendingMaterialTitles.length > 5 ? ' 等' : ''}）` : ''}。
@@ -447,8 +440,8 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
         {/* KD3（修正版）：删除材料**不自动**重编译——只提示"有移除尚未生效"，等用户自己点编译。
             移除语义与新增分开计数：删除绝不会被显示成"新增 N 条材料"，删完也不会毫无提示。 */}
         {(detail.pendingRemovalCount || 0) > 0 && (
-          <div data-removal-pending style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: '#b45309' }}>
-            ⚠️ 已有 {detail.pendingRemovalCount} 项材料变更（移除）尚未编译进 Wiki —— 当前 Wiki 版本仍含被移除的内容，点「{wikiBtnLabel}」生效。
+          <div data-removal-pending style={{ marginTop: 10, padding: '8px 12px', border: '1px solid rgba(245,158,11,.4)', background: 'rgba(245,158,11,.08)', borderRadius: 8, fontSize: 12.5, color: 'var(--warn)' }}>
+            已有 {detail.pendingRemovalCount} 项材料变更（移除）尚未编译进 Wiki。当前版本仍含已移除的内容，请点击「{wikiBtnLabel}」重新编译 LLM Wiki。
           </div>
         )}
         {/* KD5：材料被删空时的可读状态——旧 Wiki 版本保留可查；如实说明此时重编译会因无来源被拒绝（不会产生空 Wiki），
@@ -552,7 +545,7 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
           随时添加：文档来源 / 聊天记录 / 笔记（主要内容 + 原文两个框）。<b>添加只登记，不抓取、不解析、不编译</b>——解析与编译都在下方材料清单由你点击触发。
         </span>
         {disabled && (
-          <span className="hook-badge" style={{ color: '#b45309', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }}>
+          <span className="hook-badge" style={{ color: 'var(--warn)', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }}>
             Wiki 编译推进中，暂不能追加（等编译结束）
           </span>
         )}
@@ -792,8 +785,8 @@ function PendingQuestionCard({ detail, onAnswer }) {
     <div className="card" data-pending-question
       style={{ marginTop: 14, padding: '14px 20px', border: '1px solid rgba(245,158,11,.45)', background: 'rgba(245,158,11,.08)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 14, fontWeight: 700, color: '#b45309' }}>⏸ 待你确认</span>
-        <span style={{ fontSize: 11.5, color: '#b45309' }}>
+        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--warn)' }}>待你确认</span>
+        <span style={{ fontSize: 11.5, color: 'var(--warn)' }}>
           agent 已停下本轮等你拍板（提问纪律要求：输出问题之前不改代码、不写文件）
         </span>
         <div style={{ flex: 1 }} />
@@ -806,7 +799,7 @@ function PendingQuestionCard({ detail, onAnswer }) {
               飞书已通知{detail.notifiedAt ? ` · ${String(detail.notifiedAt).replace('T', ' ').substring(5, 16)}` : ''}
             </span>}
       </div>
-      <div data-pending-question-text style={{ marginTop: 10, padding: '10px 12px', borderRadius: 8, background: 'rgba(255,255,255,.55)', border: '1px solid rgba(245,158,11,.25)', fontSize: 12.5, lineHeight: 1.75, color: 'var(--text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', userSelect: 'text', cursor: 'text' }}>
+      <div data-pending-question-text style={{ marginTop: 10, padding: '10px 12px', borderRadius: 8, background: 'var(--surface)', border: '1px solid rgba(245,158,11,.25)', fontSize: 12.5, lineHeight: 1.75, color: 'var(--text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', userSelect: 'text', cursor: 'text' }}>
         {question}
       </div>
       <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'flex-end' }}>
@@ -862,8 +855,8 @@ const MessageBubble = memo(function MessageBubble({ m, tick }) {
       borderRadius: '10px 10px 10px 2px', padding: '7px 11px',
     }}>
       {blocked && (
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#b45309', marginBottom: 4 }}>
-          ⏸ 待你确认 · 本轮已停手（问题原文见页面顶部「待你确认」卡）
+        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--warn)', marginBottom: 4 }}>
+          待你确认 · 本轮已停手（问题原文见页面顶部「待你确认」卡）
         </div>
       )}
       {m.status === 'PENDING' ? (
@@ -938,7 +931,7 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
     <div className="card" style={{ marginTop: 14, padding: '14px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 14, fontWeight: 700 }}>💬 对话框</span>
-        {!wikiReady && <span className="hook-badge" style={{ color: '#b45309', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }}>Wiki 未就绪 · 仍可对话</span>}
+        {!wikiReady && <span className="hook-badge" style={{ color: 'var(--warn)', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }}>Wiki 未就绪 · 仍可对话</span>}
         <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
           {wikiReady
             ? '直接吩咐临时小改——每轮自动带上本任务 Wiki 入口；与飞书私聊同一会话上下文，实例空闲立即回答，正忙时排队、忙完即答（是否排队以下方实时进度为准）'

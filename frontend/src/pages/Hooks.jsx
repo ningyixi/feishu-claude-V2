@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './WorkIndex.css'
 import Toast from '../components/ui/Toast'
 import { Surface, useConfirm } from '../components/ui/FloatingUI'
 import { useState, useEffect } from 'react'
@@ -20,7 +22,7 @@ const RUN_STATUS = {
   RUNNING: { icon: '🔄', label: '执行中', color: '#0891b2' },
 }
 
-const TRIGGER_LABEL = { AFTER_CHAT: '💬 对话后·LLM判定', CRON: '⏰ 定时', MANUAL: '👋 手动' }
+const TRIGGER_LABEL = { AFTER_CHAT: '对话后判定', CRON: '定时', MANUAL: '手动' }
 
 function fmtTime(s) {
   if (!s) return '—'
@@ -106,28 +108,19 @@ export default function Hooks() {
   const visible = terms.length === 0 ? hooks : hooks.filter(h => terms.every(t => hookHaystack(h).includes(t)))
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <h1 className="page-title" style={{ margin: 0 }}>Skill 自进化 Hook</h1>
-          <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
-            监控实例对话 → LLM 判定/定时触发 → 从实战中提炼经验 → 自动维护 skill 文件
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-          <div style={{ position: 'relative' }}>
-            <input data-hook-search className="form-input" style={{ width: 280, fontSize: 12.5, paddingRight: 30 }}
-              placeholder="🔍 搜索：名称 / skill目录 / 实例 / 创建人 / cron（空格分词）"
-              value={query} onChange={e => setQuery(e.target.value)} />
-            {query && (
-              <button data-hook-search-clear onClick={() => setQuery('')} title="清空"
-                style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text-dim)', fontSize: 13 }}>✕</button>
-            )}
-          </div>
-          <button className="btn btn-primary" onClick={() => setEditing('new')}>+ 新建 Hook</button>
+    <div className="work-index">
+      <div className="work-heading">
+        <h1 className="page-title">Skill 维护</h1>
+        <button className="btn btn-primary" onClick={() => setEditing('new')}><Icon name="plus" size={16}/>新建 Hook</button>
+      </div>
+      <div className="directory-toolbar">
+        <div className="directory-search">
+          <Icon name="search" size={16} />
+          <input type="search" data-hook-search aria-label="搜索 Hook" placeholder="搜索名称、目录、实例、创建人或 cron"
+            value={query} onChange={e => setQuery(e.target.value)} />
+          {query && <button data-hook-search-clear aria-label="清空搜索" onClick={() => setQuery('')}><Icon name="close" size={15} /></button>}
         </div>
       </div>
-
       {/* 搜索中：命中计数徽标 */}
       {terms.length > 0 && hooks.length > 0 && (
         <div data-hook-count style={{ fontSize: 12, color: 'var(--text-dim)', margin: '-4px 0 10px' }}>
@@ -137,8 +130,8 @@ export default function Hooks() {
 
       {/* Hook 卡片列表 */}
       {hooks.length === 0 && (
-        <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-          暂无 Hook。新建一个：比如监控「实例2」的对话，自动维护 D:\feishu-claude-data\create-supplier
+        <div className="work-empty">
+          暂无 Hook。新建 Hook 后，可根据对话或定时任务维护 Skill 文件。
         </div>
       )}
       {visible.map(savedHook => {
@@ -146,39 +139,39 @@ export default function Hooks() {
         const last = h.lastRun
         const st = last ? RUN_STATUS[last.status] : null
         return (
-          <div className="card" key={h.id} style={{ opacity: h.enabled ? 1 : 0.55, padding: '16px 20px' }}>
+          <div className="card work-hook" key={h.id}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-              <div style={{ flex: 1, minWidth: 260 }}>
+              <div style={{ flex: 1, minWidth: 'min(100%, 256px)' }}>
                 <div style={{ fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   {h.name}
-                  {h.intent && <span className="hook-badge dim" data-tooltip={h.intent} tabIndex={0}>🎯 {h.intent.length > 18 ? h.intent.slice(0, 18) + '…' : h.intent}</span>}
+                  {h.intent && <span className="hook-badge dim" data-tooltip={h.intent} tabIndex={0}>{h.intent.length > 18 ? h.intent.slice(0, 18) + '…' : h.intent}</span>}
                   <span className="hook-badge">{TRIGGER_LABEL[h.triggerType] || h.triggerType}</span>
-                  {h.triggerType === 'CRON' && <span className="hook-badge dim">🕐 {cronHuman(h.cronExpr)}</span>}
+                  {h.triggerType === 'CRON' && <span className="hook-badge dim">{cronHuman(h.cronExpr)}</span>}
                   {!h.enabled && <span className="hook-badge dim">已停用</span>}
                   {h.creatorEmployeeId
-                    ? <span className="hook-badge" data-tooltip={`由数字员工「${h.creatorEmployeeName || h.creatorEmployeeId}」创建`} tabIndex={0}>👔 {h.creatorEmployeeName || `员工#${h.creatorEmployeeId}`}</span>
-                    : <span className="hook-badge dim" data-tooltip="由管理员在面板创建" tabIndex={0}>👑 admin</span>}
+                    ? <span className="hook-badge" data-tooltip={`由数字员工「${h.creatorEmployeeName || h.creatorEmployeeId}」创建`} tabIndex={0}>{h.creatorEmployeeName || `员工#${h.creatorEmployeeId}`}</span>
+                    : <span className="hook-badge dim" data-tooltip="由管理员在面板创建" tabIndex={0}>admin</span>}
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 6, lineHeight: 1.8 }}>
-                  <div>👁 监控: {(h.instanceIds || '').split(',').filter(Boolean).map(id => (
+                <div style={{ fontSize: 13, color: 'var(--text-dim)', marginTop: 6, lineHeight: 1.8 }}>
+                  <div>监控实例　{(h.instanceIds || '').split(',').filter(Boolean).map(id => (
                     <span key={id} className="hook-badge dim" style={{ marginRight: 4 }}>{instName(id)}</span>))}
-                    <span style={{ marginLeft: 8 }}>🤖 维护模型来自: {instName(h.maintainerInstanceId)}</span>
+                    <span style={{ marginLeft: 8 }}>维护实例　{instName(h.maintainerInstanceId)}</span>
                   </div>
-                  <div>📁 skill: <code>{h.skillDir}</code></div>
+                  <div>Skill 目录　<code>{h.skillDir}</code></div>
                   <div>
                     {last
-                      ? <>最近运行: <b style={{ color: st?.color }}>{st?.icon} {st?.label}</b> · {fmtTime(last.startedAt)} · {fmtDur(last.durationMs)}
+                      ? <>最近运行　<b style={{ color: st?.color }}>{st?.label || last.status}</b> · {fmtTime(last.startedAt)} · {fmtDur(last.durationMs)}
                           {last.summary && <span> · {String(last.summary).substring(0, 80)}{last.summary.length > 80 ? '…' : ''}</span>}</>
                       : '尚未运行过'}
                     {h.lastRunAt && <span style={{ marginLeft: 8 }}>（窗口起点 {fmtTime(h.lastRunAt)}）</span>}
                   </div>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => runNow(h)}>▶ 立即运行</button>
-                <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => toggle(h)}>{h.enabled ? '⏸ 停用' : '▶️ 启用'}</button>
+              <div className="work-actions">
+                <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => runNow(h)}>立即运行</button>
+                <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => toggle(h)}>{h.enabled ? '停用' : '启用'}</button>
                 <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} data-tooltip="查看该 skill 的维护修改记录"
-                  onClick={() => setChangeModal(h)} aria-label="查看该 skill 的维护修改记录">📖 维护记录{changes.filter(c => c.hookId === h.id).length > 0 ? `(${changes.filter(c => c.hookId === h.id).length})` : ''}</button>
+                  onClick={() => setChangeModal(h)} aria-label="查看该 skill 的维护修改记录">维护记录{changes.filter(c => c.hookId === h.id).length > 0 ? `(${changes.filter(c => c.hookId === h.id).length})` : ''}</button>
                 <button className="btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => setEditing(h)}>编辑</button>
                 <button className="btn" style={{ fontSize: 12, padding: '4px 10px', color: 'var(--error)' }} onClick={() => remove(h)}>删除</button>
               </div>
@@ -186,11 +179,11 @@ export default function Hooks() {
 
             {/* 执行记录（展开） */}
             <div style={{ marginTop: 10 }}>
-              <span className="think-toggle" onClick={() => toggleRuns(h)}>
-                📜 执行记录 {expanded[h.id] ? '▲' : '▼'}
-              </span>
+              <button className="work-runs" aria-expanded={!!expanded[h.id]} onClick={() => toggleRuns(h)}>
+                <Icon name="chevron" size={14}/>执行记录
+              </button>
               {expanded[h.id] && (
-                <table className="hook-table">
+                <div className="work-table"><table className="hook-table">
                   <thead>
                     <tr><th>时间</th><th>触发</th><th>状态</th><th>窗口</th><th>消息</th><th>耗时</th><th>判定理由 / 摘要</th></tr>
                   </thead>
@@ -214,7 +207,7 @@ export default function Hooks() {
                       )
                     })}
                   </tbody>
-                </table>
+                </table></div>
               )}
             </div>
           </div>
@@ -236,7 +229,7 @@ export default function Hooks() {
                     该 Hook 还没有改动过 skill 文件 —— 触发维护并实际修改后会在这里入账
                   </div>
                 ) : (
-                  <table className="hook-table">
+                  <div className="work-table"><table className="hook-table">
                     <thead>
                       <tr><th>时间</th><th>文件</th><th>大小变化</th><th>变更摘要</th></tr>
                     </thead>
@@ -254,7 +247,7 @@ export default function Hooks() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </table></div>
                 )}
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>

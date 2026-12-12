@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './WorkIndex.css'
 import Toast from '../components/ui/Toast'
 import { useConfirm, DraftPage } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef } from 'react'
@@ -79,40 +81,34 @@ function TaskList({ onOpen, onCreate, showToast }) {
   }
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
-        <div>
-          <h1 className="page-title" style={{ margin: 0 }}>接口建档</h1>
-          <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
-            录入供应商接口文档，自动完成 入库解析 → 接口分析 → Postman 实测 → 建档 LLM Wiki。独立工具，五分钟开箱即用，无需创建工作台工作。
-          </div>
-        </div>
-        <button className="btn btn-primary" onClick={onCreate}>+ 新建建档任务</button>
+    <div className="work-index">
+      <div className="work-heading">
+        <h1 className="page-title">接口建档</h1>
+        <button className="btn btn-primary" onClick={onCreate}><Icon name="plus" size={16}/>新建建档任务</button>
       </div>
-
       {tasks.length === 0 && (
-        <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-          还没有建档任务。点「+ 新建建档任务」，贴上文档链接即可开始。
+        <div className="work-empty">
+          暂无建档任务。新建任务并粘贴文档链接，即可解析接口、运行 Postman 测试并生成 Wiki。
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 14 }}>
+      <div className="work-grid">
         {tasks.map(t => {
           const done = t.phase === 'DONE'
           const failed = !!t.error
           const step = STEPS.find(s => s.key === t.phase)
           return (
             <div key={t.id} className="card job-card" onClick={() => onOpen(t.id)} style={{ cursor: 'pointer', padding: '16px 18px', marginBottom: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 15, fontWeight: 700, flex: 1 }}>{done ? '✅' : failed ? '⚠️' : '🛰️'} {t.name}</span>
+              <div className="work-card-title">
+                <button className="work-open">{t.name}</button>
                 <span className="hook-badge">{t.supplierCode}</span>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 8, lineHeight: 1.9 }}>
-                <div>当前段: {done ? '建档完成' : (step ? `${step.icon} ${step.label}` : t.phase || '—')}
+              <div style={{ fontSize: 13, color: 'var(--text-dim)', marginTop: 8, lineHeight: 1.8 }}>
+                <div>当前阶段　{done ? '建档完成' : (step ? step.label : t.phase || '—')}
                   {t.running && !done && <span className="spinner" style={{ width: 9, height: 9, marginLeft: 6 }} />}
                   {failed && <span style={{ color: 'var(--error)', marginLeft: 6 }}>失败，可从该段重试</span>}
                 </div>
-                <div>更新: {String(t.updatedAt || '').replace('T', ' ').substring(5, 16)}</div>
+                {t.updatedAt && <div>更新于 {String(t.updatedAt).replace('T', ' ').substring(5, 16)}</div>}
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
                 <button className="btn" style={{ fontSize: 12, padding: '2px 10px', color: 'var(--error)' }} onClick={e => remove(t, e)}>删除</button>

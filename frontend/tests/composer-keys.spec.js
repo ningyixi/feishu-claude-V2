@@ -73,8 +73,8 @@ test.describe('多行 composer（textarea）', () => {
     expect(writes, `DevChat 里 Ctrl+Enter 不得发送，实际=${JSON.stringify(posts(writes))}`).toHaveLength(0)
 
     // 原生撤销栈必须保住：这是"禁止整串重写 value"的理由，直接钉住
-    await box.press('Control+z')
-    await expect(box, 'Ctrl+Z 应能退掉刚插入的换行（撤销栈未被破坏）').toHaveValue('abc')
+    await box.press('ControlOrMeta+z')
+    await expect(box, 'Ctrl/Cmd+Z 应能退掉刚插入的换行（撤销栈未被破坏）').toHaveValue('abc')
     expect(writes, '撤销过程不得触发发送').toHaveLength(0)
 
     await box.press('Enter')

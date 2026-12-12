@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import Icon from '../components/ui/Icon'
+import AgentGlyph from '../components/ui/AgentGlyph'
 import './Router.css'
 
 export const targetId = line => Number(line.split(/[:：]/, 1)[0].trim())
@@ -10,7 +11,7 @@ export default function RouterTopology({ saved, options, onSelect, onConfigure }
   const [columns, setColumns] = useState(1)
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
-      setColumns(Math.max(1, Math.min(4, Math.floor(entry.contentRect.width / 245))))
+      setColumns(Math.max(1, Math.min(4, Math.floor(entry.contentRect.width / 274))))
     })
     observer.observe(tree.current)
     return () => observer.disconnect()
@@ -27,9 +28,9 @@ export default function RouterTopology({ saved, options, onSelect, onConfigure }
     <section className="router-map" aria-label="A2A 实例拓扑">
       <div className="router-caption">
         <span>共 {options.length} 个实例　已配置 {linked.length}　可转发 {available}</span>
-        <span>点击实例配置转发，虚线表示未加入</span>
+        <span>选择实例配置转发 · 虚线表示未加入</span>
       </div>
-      <button className="router-root" onClick={onConfigure}>
+      <button className="router-root" aria-haspopup="dialog" onClick={onConfigure}>
         <span className="router-mark"><Icon name="router" size={27} /></span>
         <span><strong>Super Agent</strong>
           <small>A2A · {running ? '已启用' : saved.exists ? '已停用' : '待配置'}</small>
@@ -43,13 +44,13 @@ export default function RouterTopology({ saved, options, onSelect, onConfigure }
               const active = selected && running && option.enabled
               return (
                 <div key={option.id} className={selected ? 'router-leaf linked' : 'router-leaf'}>
-                  <button data-router-node={option.id} className="router-node" onClick={() => onSelect(option.id)}>
-                    <Icon name="instances" size={18} />
-                    <span>
+                  <button data-router-node={option.id} className="router-node" aria-haspopup="dialog" onClick={() => onSelect(option.id)}>
+                    <AgentGlyph id={option.id} name={option.name} size={32} />
+                    <span className="router-label">
                       <strong>{option.name || '未命名实例'}</strong>
                       <small>#{option.id} · {selected ? '已配置' : '未加入'} · {option.enabled ? '实例已启用' : '实例已停用'}</small>
                     </span>
-                    <span aria-hidden="true" className={active ? 'routable' : ''}>{active ? '●' : selected ? '✓' : '+'}</span>
+                    <span aria-hidden="true" className={active ? 'routable' : ''}><Icon name={selected ? 'check' : 'plus'} size={16} /></span>
                   </button>
                 </div>
               )

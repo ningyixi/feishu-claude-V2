@@ -31,52 +31,6 @@ body {
   min-height: 100vh;
 }
 
-/* ===== Sidebar ===== */
-.sidebar {
-  width: 72px;
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 16px 0;
-  gap: 4px;
-  flex-shrink: 0;
-  box-shadow: 2px 0 8px rgba(0,0,0,0.03);
-}
-
-.sidebar-brand {
-  font-size: 28px;
-  margin-bottom: 20px;
-}
-
-.nav-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 10px 8px;
-  width: 56px;
-  border-radius: var(--radius);
-  text-decoration: none;
-  color: var(--text-dim);
-  transition: all 0.2s;
-  cursor: pointer;
-}
-
-.nav-item:hover {
-  background: var(--accent-glow);
-  color: var(--text);
-}
-
-.nav-item.active {
-  background: var(--accent-glow);
-  color: var(--accent);
-}
-
-.nav-icon { font-size: 20px; }
-.nav-label { font-size: 12px; font-weight: 500; letter-spacing: 0.3px; }
-
 /* ===== Main Content ===== */
 .main {
   flex: 1;
@@ -1220,17 +1174,6 @@ textarea.form-input, .form-input.mono { font-family: var(--font-mono); }
 .toast-success { border-left: 3px solid var(--ok); color: var(--ink); background: var(--surface); }
 .toast-error { border-left: 3px solid var(--danger); color: var(--ink); background: var(--surface); }
 
-/* ---- 侧边导航：深色值班台，唯一的视觉重点 ---- */
-.sidebar { width: 84px; background: var(--rail); border-right: none; box-shadow: none; padding: 14px 0; gap: 2px; }
-.sidebar-brand { font-size: 26px; margin-bottom: 14px; filter: saturate(0.9); }
-.nav-item { width: 68px; padding: 9px 4px; color: var(--rail-ink); border-radius: 8px; position: relative; }
-.nav-item:hover { background: rgba(255,255,255,0.06); color: #fff; }
-.nav-item.active { background: rgba(51,112,255,0.22); color: #fff; }
-.nav-item.active::before { content: ""; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--brand); }
-.nav-label { font-size: 12px; font-weight: 500; letter-spacing: 0; white-space: nowrap; }
-.nav-logout { color: var(--rail-ink); }
-.nav-badge { box-shadow: 0 0 0 2px var(--rail); }
-
 /* ---- 登录页 ---- */
 .login-wrap { background: var(--canvas); }
 .login-card { border-radius: var(--r-pop); box-shadow: var(--shadow-pop); border: none; max-width: 380px; padding: 32px 30px; }
@@ -1243,17 +1186,6 @@ textarea.form-input, .form-input.mono { font-family: var(--font-mono); }
 .login-hint { font-size: 12px; color: var(--ink-2); margin-top: 16px; line-height: 1.6; }
 .login-hint code { font-family: var(--font-mono); background: var(--canvas); padding: 0 4px; border-radius: 4px; }
 .field-error { color: var(--danger); font-size: 13px; margin-top: 8px; }
-
-/* ---- 窄屏 ---- */
-@media (max-width: 720px) {
-  .app { flex-direction: column; }
-  .sidebar { width: 100%; flex-direction: row; padding: 6px 8px; overflow-x: auto; position: sticky; top: 0; z-index: 20; }
-  .sidebar-brand { margin: 0 8px 0 4px; font-size: 22px; }
-  .nav-item { width: auto; min-width: 60px; }
-  .nav-item.active::before { left: 10px; right: 10px; top: auto; bottom: -6px; width: auto; height: 3px; }
-  .nav-logout { margin-top: 0; margin-left: auto; }
-  .main { padding: 14px; }
-}
 
 /* ===== E2E 群聊：微信式双栏（左列表 / 右会话） ===== */
 .e2e-shell {

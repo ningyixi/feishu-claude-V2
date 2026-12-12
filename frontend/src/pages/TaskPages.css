@@ -1,0 +1,31 @@
+.task-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; }
+.task-toolbar .page-title { margin: 0; }
+.task-columns { display: grid; grid-template-columns: minmax(235px, 26%) minmax(0, 1fr); gap: 20px; align-items: start; }
+.task-columns > * { min-width: 0; overflow-wrap: anywhere; }
+.task-columns .task-index { padding: 8px; margin: 0; }
+.task-index > h2 { font-size: 13px; color: var(--ink-2); font-weight: 550; padding: 8px 10px; }
+.task-row { cursor: pointer; padding: 10px; border-radius: 9px; }
+.task-row:hover { background: var(--surface-2); }
+.task-row.selected { background: var(--brand-soft); }
+.task-row-name { font-size: 14px; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
+.task-row.selected .task-row-name { color: var(--brand); }
+.task-row .task-remove { display: grid; place-items: center; flex: none; color: var(--ink-2); border: none; background: transparent; border-radius: var(--r-ctl); cursor: pointer; padding: 8px; }
+.task-row .task-remove:hover { color: var(--danger); background: var(--surface); }
+.task-idle { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; color: var(--ink-2); text-align: center; gap: 12px; font-size: 14px; }
+.task-idle svg { color: var(--brand); }
+.task-idle strong { color: var(--ink); font-size: 17px; font-weight: 600; }
+.task-idle p { max-width: 30em; line-height: 1.75; }
+.main .e2e-shell { height: calc(100dvh - 126px); }
+.e2e-shell .e2e-list { padding: 0; }
+.e2e-shell .e2e-search { font-size: 13px; }
+.e2e-shell .bubble-user { color: var(--on-brand); }
+.e2e-shell .e2e-item-title { text-align: left; cursor: pointer; background: transparent; border: 0; color: var(--ink); }
+@media (max-width: 1000px) {
+  .task-columns { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .task-columns .task-index { max-height: 34dvh; overflow-y: auto; }
+}
+@media (max-width: 820px) {
+  .task-toolbar { margin-bottom: 16px; }
+  .main .e2e-shell { height: calc(100dvh - 160px); }
+  .task-idle { min-height: 180px; }
+}

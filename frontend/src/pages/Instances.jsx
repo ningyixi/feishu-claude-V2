@@ -1,6 +1,9 @@
 import Toast from '../components/ui/Toast'
 import { Surface, useConfirm, useQueryParam } from '../components/ui/FloatingUI'
 import { useState, useEffect } from 'react'
+import AgentGlyph from '../components/ui/AgentGlyph'
+import Icon from '../components/ui/Icon'
+import './Instances.css'
 import ChatHistory from './ChatHistory'
 
 const EMPTY = { name: '', feishuAppId: '', feishuAppSecret: '', authorizedOpenId: '', workingDir: '', claudeModel: '', enabled: true, sandboxLevel: 0, wikiCodes: [] }
@@ -8,15 +11,15 @@ const EMPTY = { name: '', feishuAppId: '', feishuAppSecret: '', authorizedOpenId
 // 沙箱档位（与后端 SandboxPolicy 对齐；旗标组合经真实 CLI 实测验证）
 const SANDBOX_LEVELS = [
   {
-    value: 0, label: '🔓 全权限（默认）',
+    value: 0, label: '全权限（默认）',
     desc: 'bypassPermissions：所有工具直接放行（现状行为）。适合 admin 自己日常使用的信任实例。',
   },
   {
-    value: 1, label: '🛡 宽松策略沙箱',
+    value: 1, label: '宽松策略沙箱',
     desc: '白名单命令（git/mvn/npm/node/java/curl/python 及常用文件命令）放行，工作目录内文件编辑自动通过，白名单外一律自动拒绝（不卡死、留拒绝记录）。防误操作越权，不防白名单内工具的任意代码执行。',
   },
   {
-    value: 2, label: '🔒 严格策略沙箱（员工工作机推荐）',
+    value: 2, label: '严格策略沙箱（员工工作机推荐）',
     desc: '在宽松档之上启用 CLI --restricted：文件工具被结构性圈禁在工作目录内（跨目录读写直接拒绝）、忽略仓库自带 .claude 配置（防供应链自我提权）、摘除 WebFetch/WebSearch 网络工具。数字员工绑定实例时自动开启此档，解绑自动恢复全权限。',
   },
 ]
@@ -66,23 +69,24 @@ const STATUS_COLORS = {
   DISABLED: '#6b7280',     // 灰 · 停用
 }
 
-function StatusBadge({ st }) {
-  if (!st) return null
-  const color = STATUS_COLORS[st.code] || '#6b7280'
+function StatusBadge({ st, enabled }) {
+  const status = enabled ? st : null
   return (
-    <span
-      className={'status-badge' + (st.busy ? ' busy' : '')}
-      style={{ color, background: color + '14', borderColor: color + '40' }}
-      data-tooltip={st.detail}
-     tabIndex={0}>
-      <span className="status-dot" />
-      {st.emoji} {st.label}
+    <span className={'status-badge' + (status?.busy ? ' busy' : '')}
+      data-tooltip={status?.detail || (enabled ? '已启用，等待读取运行状态' : '实例已停用')} tabIndex={0}>
+      <span className="status-dot" style={{ backgroundColor: STATUS_COLORS[status?.code] || 'var(--ink-3)' }} />
+      {status?.label || (enabled ? '已启用' : '已停用')}
     </span>
   )
 }
 
 export default function Instances() {
   const confirmAction = useConfirm()
+  const [filter, setFilter] = useState('all')
+  const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [list, setList] = useState([])
   const [editing, setEditing] = useState(null)
   const [form, setForm] = useState({ ...EMPTY })
@@ -117,17 +121,23 @@ export default function Instances() {
   }, [])
 
   async function load() {
+    setLoading(true)
     try {
       const res = await fetch('/api/instances')
-      setList(await res.json())
-    } catch (e) { showToast('加载失败: ' + e.message, 'error') }
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      setLoadError(false)
+      const rows = await res.json()
+      if (!Array.isArray(rows)) throw new Error('实例列表格式错误')
+      setList(rows)
+    } catch (e) { setLoadError(true); showToast('加载失败: ' + e.message, 'error') }
+    finally { setLoading(false) }
     // 12-08-llm-wiki：知识库清单（编辑面板的多选数据源）
-    try { setCatalogs(await (await fetch('/api/kb-catalogs')).json()) } catch { /* 静默：知识库接口异常不影响实例页 */ }
+    try { const rows = await (await fetch('/api/kb-catalogs')).json(); if (Array.isArray(rows)) setCatalogs(rows) } catch { /* 静默：知识库接口异常不影响实例页 */ }
     try {
       const emps = await (await fetch('/api/employees')).json()
       const map = {}
       ;(emps || []).forEach(emp => (emp.instances || []).forEach(i => {
-        map[String(i.id)] = `${emp.emoji || '👔'} ${emp.name}`
+        map[String(i.id)] = emp.name
       }))
       setOccupied(map)
     } catch (e) { /* 静默 */ }
@@ -141,6 +151,7 @@ export default function Instances() {
   function startCreate() {
     setEditing(null)
     setForm({ ...EMPTY })
+    setWikiOpen(false)
     setShowForm(true)
   }
 
@@ -148,6 +159,7 @@ export default function Instances() {
     setEditing(inst.id)
     // 单一工作目录：读取时取有效值（claude 优先、shell 兜底），保存时写回两列保持恒等
     setForm({ ...inst, workingDir: inst.claudeWorkingDir || inst.shellWorkingDir || '' })
+    setWikiOpen(false)
     setShowForm(true)
   }
 
@@ -206,121 +218,121 @@ export default function Instances() {
     )
   }
 
-  return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <h1 className="page-title" style={{ margin: 0 }}>实例管理</h1>
-        <button className="btn btn-primary" onClick={startCreate}>+ 新增实例</button>
-      </div>
+  const enabledCount = list.filter(inst => inst.enabled).length
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const visible = list.filter(inst => {
+    if (filter !== 'all' && !!inst.enabled !== (filter === 'enabled')) return false
+    const haystack = [inst.name, inst.id, inst.feishuAppId, inst.claudeWorkingDir, inst.shellWorkingDir,
+      inst.claudeModel, occupied[inst.id], ...(inst.wikiCodes || [])].join(' ').toLowerCase()
+    return terms.every(term => haystack.includes(term))
+  })
 
-      {/* 实例列表 */}
-      {list.length === 0 && (
-        <div style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-          暂无实例，点击"新增实例"开始配置
+  return (
+    <div className="instance-page">
+      <div className="instance-title">
+        <h1 className="page-title">实例管理</h1>
+        <button className="btn btn-primary" onClick={startCreate}><Icon name="plus" size={17}/>新增实例</button>
+      </div>
+      <div className="directory-toolbar">
+        <div className="directory-segments" role="group" aria-label="实例状态">
+          {[['all', '全部', list.length], ['enabled', '已启用', enabledCount], ['disabled', '已停用', list.length - enabledCount]]
+            .map(([value, title, count]) => (
+              <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
+                {title} <span>{count}</span>
+              </button>
+            ))}
+        </div>
+        <div className="directory-search">
+          <Icon name="search" size={16}/>
+          <input type="search" aria-label="搜索实例" placeholder="搜索实例、模型或目录" value={query}
+            onChange={e => setQuery(e.target.value)} />
+        </div>
+      </div>
+      {!visible.length && (
+        <div role="status" className="instance-empty">
+          {loading ? '正在加载实例…' : loadError ? '无法加载实例' : !list.length ? '还没有实例，点击「新增实例」开始配置。' : '没有符合条件的实例'}
+          {loadError ? <button className="btn" onClick={load}>重新加载</button> : !!list.length &&
+            <button className="btn" onClick={() => { setQuery(''); setFilter('all') }}>清除筛选</button>}
         </div>
       )}
-
-      {/* 实例列表：卡片网格（一行 3~4 个），meta 纵向全量展示，悬停抬升 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '12px', alignItems: 'start' }}>
-        {list.map(savedInstance => {
+      {visible.length > 0 && <div className="instance-list">
+        <div className="instance-line instance-labels" aria-hidden="true">
+          <span>实例名称</span><span>运行状态</span><span>模型</span><span>沙箱权限</span><span>操作</span>
+        </div>
+        {visible.map(savedInstance => {
+          // Filter saved values only. The live preview must remain mounted during edits.
           const inst = editing === savedInstance.id ? { ...savedInstance, ...form, claudeWorkingDir: form.workingDir, shellWorkingDir: form.workingDir } : savedInstance
-          const feishuTest = tests[`${inst.id}-feishu`]
-          const claudeTest = tests[`${inst.id}-claude`]
           const st = statuses[inst.id]
-          const dir = inst.claudeWorkingDir || inst.shellWorkingDir || '默认目录'
+          const model = MODELS.find(m => m.value === inst.claudeModel)?.label.split('（')[0] || inst.claudeModel || '默认模型'
+          const sandbox = SANDBOX_LEVELS.find(s => s.value === (inst.sandboxLevel ?? 0))
+          const open = expanded === inst.id
           return (
-            <div key={inst.id} className="card inst-card" style={{ opacity: inst.enabled ? 1 : 0.6, padding: '12px 14px', marginBottom: 0 }}>
-              {/* 名称 + 实时状态 */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '14.5px', fontWeight: 700 }}>{inst.name || '(未命名)'}</span>
-                {!inst.enabled && !st && <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>已禁用</span>}
-                <StatusBadge st={st} />
+            <article key={inst.id} className="inst-card">
+              <div className="instance-line">
+                <button className="instance-ident" aria-expanded={open} aria-controls={'instance-info-' + inst.id}
+                  onClick={() => setExpanded(open ? null : inst.id)}>
+                  <Icon name="chevron" size={14}/>
+                  <AgentGlyph id={inst.id} name={inst.name}/>
+                  <span>
+                    <strong>{inst.name || '未命名实例'}</strong>
+                    <small>#{inst.id}{occupied[inst.id] && ' · ' + occupied[inst.id]}
+                      {!!inst.wikiCodes?.length && <span data-wiki-badge={inst.wikiCodes.length}> · {inst.wikiCodes.length} 个知识库</span>}
+                    </small>
+                  </span>
+                </button>
+                <StatusBadge st={st} enabled={inst.enabled}/>
+                <span className="instance-model" data-tooltip={inst.claudeModel || '跟随网关默认模型'} tabIndex={0}>{model}</span>
+                <span className="instance-policy" data-tooltip={sandbox?.desc} tabIndex={0}>{sandbox?.label.split('（')[0] || '未知'}</span>
+                <div className="instance-actions">
+                  <button className="instance-chat" onClick={() => setChatInstance(inst)}><Icon name="chat" size={16}/>对话</button>
+                  <button aria-label="编辑实例" data-tooltip="编辑实例" onClick={() => startEdit(inst)}><Icon name="edit" size={17}/></button>
+                  <button aria-label="删除实例" data-tooltip="删除实例" className="instance-remove" onClick={() => handleDelete(inst.id)}><Icon name="trash" size={17}/></button>
+                </div>
               </div>
-              {/* 徽章行（独占/沙箱，有才渲染） */}
-              {(occupied[String(inst.id)] || inst.sandboxLevel > 0) && (
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
-                  {occupied[String(inst.id)] && (
-                    <span className="hook-badge" data-tooltip={`已被数字员工「${occupied[String(inst.id)]}」独占绑定，不能再分配给其他人（包括 admin）；要先在该员工处解绑`} tabIndex={0}>
-                      👔 {occupied[String(inst.id)]}
-                    </span>
-                  )}
-                  {inst.sandboxLevel > 0 && (
-                    <span className="hook-badge" style={{ color: inst.sandboxLevel === 2 ? '#9333ea' : '#0891b2' }}
-                      data-tooltip={SANDBOX_LEVELS.find(s => s.value === inst.sandboxLevel)?.desc} tabIndex={0}>
-                      {inst.sandboxLevel === 2 ? '🔒 严格沙箱' : '🛡 宽松沙箱'}
-                    </span>
-                  )}
+              <div id={'instance-info-' + inst.id} hidden={!open} className="instance-panel">
+                <dl>
+                  <dt>工作目录</dt><dd>{inst.claudeWorkingDir || inst.shellWorkingDir || '默认目录'}</dd>
+                  <dt>模型</dt><dd>{inst.claudeModel || '跟随网关默认模型'}</dd>
+                  <dt>沙箱权限</dt><dd>{sandbox?.label || '未知'}</dd>
+                  <dt>Open ID</dt><dd>{inst.authorizedOpenId || '未配置'}</dd>
+                  <dt>App ID</dt><dd>{inst.feishuAppId || '未配置'}</dd>
+                  {occupied[inst.id] && <><dt>独占绑定</dt><dd>{occupied[inst.id]} · 重新分配前需在数字员工中解绑</dd></>}
+                  {!!inst.wikiCodes?.length && <><dt>知识库</dt><dd>{inst.wikiCodes.map(c => catalogs.find(k => k.kbCode === c)?.title || c).join('、')}</dd></>}
+                  {st?.detail && <><dt>状态详情</dt><dd>{st.detail}</dd></>}
+                </dl>
+                <div className="instance-checks">
+                  {['feishu', 'claude'].map(type => {
+                    const checking = tests[inst.id + '-' + type]?.status === 'loading'
+                    const title = type === 'feishu' ? '测试飞书连接' : '测试 Claude'
+                    return <button className="btn" key={type} onClick={() => runTest(inst.id, type)} disabled={checking}>{checking ? title + '中…' : title}</button>
+                  })}
                 </div>
-              )}
-              {/* meta 纵向：每项一行，截断 + 悬停看全量 */}
-              <div className="inst-rows">
-                <div className="inst-row" data-tooltip={inst.authorizedOpenId || '未配置'} tabIndex={0}>
-                  <span className="inst-k">👤 OpenID</span>
-                  <span className="inst-v">{inst.authorizedOpenId || '未配置'}</span>
-                </div>
-                <div className="inst-row" data-tooltip={dir} tabIndex={0}>
-                  <span className="inst-k">📁 目录</span>
-                  <span className="inst-v">{dir}</span>
-                </div>
-                {(inst.wikiCodes || []).length > 0 && (
-                  <div className="inst-row" data-wiki-badge={String(inst.wikiCodes.length)} tabIndex={0}
-                    data-tooltip={'绑定知识库：' + inst.wikiCodes.map(c => catalogs.find(k => k.kbCode === c)?.title || c).join('、')}>
-                    <span className="inst-k">📚 知识库</span>
-                    <span className="inst-v">{inst.wikiCodes.length} 个</span>
+                {['feishu', 'claude'].map(type => {
+                  const result = tests[inst.id + '-' + type]
+                  if (!result || result.status === 'loading') return null
+                  return <div key={type} role="status" className={'test-result ' + result.status}>
+                    {type === 'feishu' ? '飞书' : 'Claude'} {result.status === 'success' ? '连接成功' : '连接失败'} · {result.message}
+                    {result.detail && ' · ' + result.detail}
                   </div>
-                )}
-                <div className="inst-row" data-tooltip={inst.claudeModel || '跟随网关默认模型'} tabIndex={0}>                  <span className="inst-k">🧠 模型</span>
-                  <span className="inst-v">{inst.claudeModel || '网关默认'}</span>
-                </div>
-                <div className="inst-row" data-tooltip={inst.feishuAppId || '未配置'} tabIndex={0}>
-                  <span className="inst-k">🆔 APP</span>
-                  <span className="inst-v">{inst.feishuAppId || '未配置'}</span>
-                </div>
+                })}
               </div>
-              {st?.detail && <div className="status-detail inst-detail" data-tooltip={st.detail} tabIndex={0}>💬 {st.detail}</div>}
-              {/* 操作行：图标 + 文字 */}
-              <div style={{ display: 'flex', gap: 6, marginTop: 9, flexWrap: 'wrap' }}>
-                <button className="btn btn-primary" onClick={() => setChatInstance(inst)} style={{ fontSize: 12.5, padding: '3px 9px' }}>💬 对话</button>
-                <span className="tooltip-anchor" data-tooltip="测试飞书连接" tabIndex={feishuTest?.status === 'loading' ? 0 : -1}><button className="btn" onClick={() => runTest(inst.id, 'feishu')} disabled={feishuTest?.status === 'loading'}
-                  style={{ fontSize: 12.5, padding: '3px 9px' }}  aria-label="测试飞书连接">
-                  {feishuTest?.status === 'loading' ? '⏳ 测试中' : '🐦 测飞书'}
-                </button></span>
-                <span className="tooltip-anchor" data-tooltip="测试 Claude" tabIndex={claudeTest?.status === 'loading' ? 0 : -1}><button className="btn" onClick={() => runTest(inst.id, 'claude')} disabled={claudeTest?.status === 'loading'}
-                  style={{ fontSize: 12.5, padding: '3px 9px' }}  aria-label="测试 Claude">
-                  {claudeTest?.status === 'loading' ? '⏳ 测试中' : '🤖 测 Claude'}
-                </button></span>
-                <button className="btn" onClick={() => startEdit(inst)} style={{ fontSize: 12.5, padding: '3px 9px', marginLeft: 'auto' }}>✏️ 编辑</button>
-                <button className="btn" onClick={() => handleDelete(inst.id)} style={{ fontSize: 12.5, padding: '3px 9px', color: 'var(--error)' }}>🗑 删除</button>
-              </div>
-              {/* 测试结果：点过才显示，各一行小字 */}
-              {feishuTest && feishuTest.status !== 'loading' && (
-                <div className={`test-result ${feishuTest.status}`} style={{ marginTop: 6, fontSize: 12, padding: '4px 8px' }}>
-                  🐦 {feishuTest.status === 'success' ? '✅' : '❌'} {feishuTest.message}
-                  {feishuTest.detail && <span style={{ opacity: 0.75 }}> · {feishuTest.detail.substring(0, 60)}</span>}
-                </div>
-              )}
-              {claudeTest && claudeTest.status !== 'loading' && (
-                <div className={`test-result ${claudeTest.status}`} style={{ marginTop: 6, fontSize: 12, padding: '4px 8px' }}>
-                  🤖 {claudeTest.status === 'success' ? '✅' : '❌'} {claudeTest.message}
-                  {claudeTest.detail && <span style={{ opacity: 0.75 }}> · {claudeTest.detail.substring(0, 60)}</span>}
-                </div>
-              )}
-            </div>
+            </article>
           )
         })}
-      </div>
+      </div>}
 
       {/* 新增/编辑实例弹窗 */}
       {showForm && (
         <Surface kind="drawer" onClose={cancelEdit} form>
           <div className="modal-box" style={{ maxWidth: 720, width: 'min(720px, 94vw)' }} onClick={e => e.stopPropagation()}>
-            <div className="modal-title">{editing ? '✏️ 编辑实例' : '➕ 新增实例'}</div>
+            <div className="modal-title">{editing ? '编辑实例' : '新增实例'}</div>
             <div className="modal-body">
               {FIELDS.map(f => (
                 <div className="form-group" key={f.key}>
-                  <label className="form-label">{f.label}</label>
+                  <label className="form-label" htmlFor={f.key}>{f.label}</label>
                   <input
                     className="form-input"
+                    id={f.key}
                     type={f.password ? 'password' : 'text'}
                     value={form[f.key] || ''}
                     placeholder={f.placeholder}
@@ -330,8 +342,8 @@ export default function Instances() {
               ))}
               {/* 模型选择 */}
               <div className="form-group">
-                <label className="form-label">Claude 模型</label>
-                <select
+                <label className="form-label" htmlFor="instance-model">Claude 模型</label>
+                <select id="instance-model"
                   className="form-input"
                   value={form.claudeModel || ''}
                   onChange={e => setForm(prev => ({ ...prev, claudeModel: e.target.value }))}
@@ -350,7 +362,7 @@ export default function Instances() {
                   return (
                     <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '6px', lineHeight: 1.6 }}>
                       {cur?.desc || '未识别的模型名，将原样传给 CLI 的 --model 参数。'}
-                      <div style={{ marginTop: '4px', opacity: 0.75 }}>⚠️ 网关已下线 Claude 模型，请从上方列表选择。</div>
+                      <div style={{ marginTop: '4px', opacity: 0.75 }}>网关已下线 Claude 模型，请从上方列表选择。</div>
                     </div>
                   )
                 })()}
@@ -358,8 +370,8 @@ export default function Instances() {
 
               {/* 沙箱档位 */}
               <div className="form-group">
-                <label className="form-label">沙箱档位（L1 策略沙箱，基于 Claude CLI 原生权限系统）</label>
-                <select
+                <label className="form-label" htmlFor="instance-sandbox">沙箱档位（L1 策略沙箱，基于 Claude CLI 原生权限系统）</label>
+                <select id="instance-sandbox"
                   className="form-input"
                   value={form.sandboxLevel ?? 0}
                   onChange={e => setForm(prev => ({ ...prev, sandboxLevel: Number(e.target.value) }))}
@@ -379,10 +391,10 @@ export default function Instances() {
 
               {/* 12-08-llm-wiki：绑定 LLM Wiki（多选下拉）——绑定的知识库指针会注入该实例的对话 */}
               <div className="form-group">
-                <label className="form-label">绑定 LLM Wiki（多选，对话时自动注入知识指针）</label>
-                <button type="button" className="btn" data-wiki-bind style={{ width: '100%', textAlign: 'left' }}
+                <label htmlFor="instance-wiki" className="form-label">绑定 LLM Wiki（多选，对话时自动注入知识指针）</label>
+                <button type="button" className="btn" id="instance-wiki" data-wiki-bind aria-expanded={wikiOpen} style={{ width: '100%', textAlign: 'left' }}
                   onClick={() => setWikiOpen(o => !o)}>
-                  📚 {(form.wikiCodes || []).length === 0 ? '未绑定知识库' : `已绑定 ${(form.wikiCodes || []).length} 个：${(form.wikiCodes || []).map(c => catalogs.find(k => k.kbCode === c)?.title || c).join('、')}`}
+                  {(form.wikiCodes || []).length === 0 ? '未绑定知识库' : `已绑定 ${(form.wikiCodes || []).length} 个：${(form.wikiCodes || []).map(c => catalogs.find(k => k.kbCode === c)?.title || c).join('、')}`}
                   <span style={{ float: 'right', color: 'var(--text-dim)' }}>{wikiOpen ? '▲' : '▼'}</span>
                 </button>
                 {wikiOpen && (
@@ -408,8 +420,8 @@ export default function Instances() {
               </div>
 
               <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <input type="checkbox" checked={form.enabled} onChange={e => setForm(prev => ({ ...prev, enabled: e.target.checked }))} />
-                <label className="form-label" style={{ margin: 0 }}>启用此实例</label>
+                <input id="instance-enabled" type="checkbox" checked={form.enabled} onChange={e => setForm(prev => ({ ...prev, enabled: e.target.checked }))} />
+                <label className="form-label" htmlFor="instance-enabled" style={{ margin: 0 }}>启用此实例</label>
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>

@@ -55,3 +55,22 @@ test('supplier workspace remains readable without page overflow on mobile',async
 test('unfinished workflow answers are protected and successful submission clears the draft',async({page})=>{
  await page.route('**/api/supplier-jobs/41/workflow',route=>route.fulfill({json:{status:'ACTIVE',run:{notifyFeishu:false},tasks:[{id:'task-1',name:'补充业务信息',kind:'input',nodeId:'n1',nodeTitle:'接口文档分析',description:'请说明取消规则',question:'供应商是否允许部分取消？',attachments:[]}],history:[],notices:[],attempts:[]}}));await page.goto('/supplier?job=41');const answer=page.getByRole('textbox',{name:'答复 补充业务信息'});await answer.fill('支持部分取消');await page.getByRole('link',{name:'数字员工',exact:true}).click();await expect(confirmation(page)).toContainText('未保存的更改');await confirmation(page).getByRole('button',{name:'继续编辑'}).click();await expect(answer).toHaveValue('支持部分取消');await page.getByRole('button',{name:'提交并继续',exact:true}).click();await expect(answer).toHaveValue('');await page.getByRole('link',{name:'数字员工',exact:true}).click();await expect(page).toHaveURL(/employees$/);await expect(confirmation(page)).toHaveCount(0)
 })
+
+test('compact navigation opens by keyboard, dismisses on Escape and closes after routing', async ({page}) => {
+  await page.setViewportSize({width:375,height:812})
+  await page.goto('/')
+  const toggle = page.getByRole('button', {name:'主导航'})
+  const nav = page.locator('.workspace-nav')
+  await expect(nav).toBeHidden()
+  await toggle.press('Enter')
+  await expect(nav.getByRole('link')).toHaveCount(10)
+  await nav.getByRole('link', {name:'Router'}).focus()
+  await page.keyboard.press('Escape')
+  await expect(nav).toBeHidden()
+  await expect(toggle).toBeFocused()
+  await toggle.click()
+  await nav.getByRole('link', {name:'知识库列表'}).click()
+  await expect(page).toHaveURL(/kb-catalogs$/)
+  await expect(nav).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+})

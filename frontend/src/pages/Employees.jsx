@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './WorkIndex.css'
 import Toast from '../components/ui/Toast'
 import { Surface, useConfirm, useDirtyValue, useQueryParam } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef } from 'react'
@@ -98,31 +100,25 @@ function EmployeeList({ onOpen, showToast }) {
   }
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.2rem' }}>
-        <div>
-          <h1 className="page-title" style={{ margin: 0 }}>数字员工</h1>
-          <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
-            创建数字员工、绑定可操作的实例；下发需求后自动并行开工，随时查看进度与「实例 ↔ 需求」映射
-          </div>
-        </div>
-        <button className="btn btn-primary" onClick={() => setCreating(true)}>+ 新建员工</button>
+    <div className="work-index">
+      <div className="work-heading">
+        <h1 className="page-title">数字员工</h1>
+        <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={16}/>新建员工</button>
       </div>
-
       {employees.length === 0 && (
-        <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-          还没有数字员工。点「+ 新建员工」招聘第一位虚拟同事。
+        <div className="work-empty">
+          暂无数字员工。新建员工并绑定实例后，即可分派需求。
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14 }}>
+      <div className="work-grid">
         {employees.map(e => (
           <div key={e.id} className="emp-card" onClick={() => onOpen(e.id)}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <div className="emp-avatar">{e.emoji || '👤'}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  {e.name}
+                  <button className="work-open">{e.name}</button>
                   {(e.unreadCount || 0) > 0 && <span className="unread-dot" data-tooltip={`${e.unreadCount} 条未读上报`} tabIndex={0}>{e.unreadCount}</span>}
                 </div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -134,30 +130,30 @@ function EmployeeList({ onOpen, showToast }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 10 }}>
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
                 <span className="emp-row-label">实例</span>
-                {(e.instances || []).map(i => <span key={i.id} className="hook-badge dim">📡 {i.name}</span>)}
-                {(e.instances || []).length === 0 && <span className="hook-badge dim">⚠ 未绑定</span>}
+                {(e.instances || []).map(i => <span key={i.id} className="hook-badge dim">{i.name}</span>)}
+                {(e.instances || []).length === 0 && <span className="hook-badge dim">未绑定</span>}
               </div>
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
                 <span className="emp-row-label">权限</span>
                 {(e.permissions || []).length === 0 && <span className="hook-badge dim">无</span>}
                 {(e.permissions || []).map(p => {
                   const pm = EMP_PERMS.find(x => x.key === p)
-                  return <span key={p} className="hook-badge" data-tooltip={`已授权：${pm?.label || p}`} tabIndex={0}>{pm?.icon || '🔓'} {pm ? pm.label.replace('创建 ', '') : p}</span>
+                  return <span key={p} className="hook-badge" data-tooltip={`已授权：${pm?.label || p}`} tabIndex={0}>{pm ? pm.label.replace('创建 ', '') : p}</span>
                 })}
-                {!!e.workSpec && <span className="hook-badge" data-document={e.workSpec} tabIndex={0} role="button" data-document-title="工作 SPEC">📜 SPEC</span>}
-                {!!e.autoPr && <span className="hook-badge" data-tooltip="任务完结后自动建分支并提交 PR" tabIndex={0}>🚀 自动PR</span>}
+                {!!e.workSpec && <span className="hook-badge" data-document={e.workSpec} tabIndex={0} role="button" data-document-title="工作 SPEC">SPEC</span>}
+                {!!e.autoPr && <span className="hook-badge" data-tooltip="任务完结后自动建分支并提交 PR" tabIndex={0}>自动 PR</span>}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span className="emp-stat" style={{ color: '#2563eb', background: 'rgba(37,99,235,0.10)' }}>▶ 进行 {e.stats?.running || 0}</span>
-              <span className="emp-stat" style={{ color: '#6b7280', background: 'rgba(107,114,128,0.10)' }}>⏳ 排队 {e.stats?.queued || 0}</span>
-              <span className="emp-stat" style={{ color: '#16a34a', background: 'rgba(22,163,74,0.10)' }}>✓ 完成 {e.stats?.done || 0}</span>
-              {(e.stats?.failed || 0) > 0 && <span className="emp-stat" style={{ color: '#dc2626', background: 'rgba(220,38,38,0.10)' }}>✗ 失败 {e.stats.failed}</span>}
+              <span className="emp-stat" style={{ color: 'var(--brand)' }}>进行 {e.stats?.running || 0}</span>
+              <span className="emp-stat" style={{ color: 'var(--ink-2)' }}>排队 {e.stats?.queued || 0}</span>
+              <span className="emp-stat" style={{ color: 'var(--ok)' }}>完成 {e.stats?.done || 0}</span>
+              {(e.stats?.failed || 0) > 0 && <span className="emp-stat" style={{ color: 'var(--danger)' }}>失败 {e.stats.failed}</span>}
             </div>
             {(e.runningSummary || []).length > 0 && (
-              <div style={{ fontSize: 12.5, color: '#2563eb', marginTop: 8, lineHeight: 1.7 }}>
+              <div style={{ fontSize: 13, color: 'var(--brand)', marginTop: 8, lineHeight: 1.7 }}>
                 {e.runningSummary.map(r => (
-                  <div key={r.demandId}>🔨 {r.instanceName}: {r.title}</div>
+                  <div key={r.demandId}>{r.instanceName}: {r.title}</div>
                 ))}
               </div>
             )}

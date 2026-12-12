@@ -1,3 +1,5 @@
+import Icon from '../components/ui/Icon'
+import './TaskPages.css'
 import Toast from '../components/ui/Toast'
 import { Surface, useConfirm, DraftPage } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef } from 'react'
@@ -62,16 +64,24 @@ export default function EvalLoop() {
       {creating ? (
         <CreateTask onBack={() => setRoute({})} onCreated={id => setRoute({ task: String(id) })} showToast={showToast} />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 16, alignItems: 'start' }}>
-          <TaskList selected={taskId} onSelect={id => setRoute({ task: String(id) })}
-            onCreate={() => setRoute({ view: 'create' })} showToast={showToast} />
-          {taskId
-            ? <TaskDetail key={taskId} taskId={taskId} showToast={showToast} onDeleted={() => setRoute({})} />
-            : <div className="card" style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>
-                选择左侧任务查看 eval，或点「+ 新建测评任务」开始。<br />
-                <span style={{ fontSize: 12 }}>每条 eval 都由后端起进程真实执行，PASS/FAIL 只来自退出码与输出断言。</span>
-              </div>}
-        </div>
+        <>
+          <header className="task-toolbar">
+            <h1 className="page-title">代码质量测评</h1>
+            <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>
+              <Icon name="plus" size={16}/>新建测评任务
+            </button>
+          </header>
+          <div className="task-columns">
+            <TaskList selected={taskId} onSelect={id => setRoute({ task: String(id) })} showToast={showToast} />
+            {taskId
+              ? <TaskDetail key={taskId} taskId={taskId} showToast={showToast} onDeleted={() => setRoute({})} />
+              : <div className="task-idle">
+                  <Icon name="eval" size={34}/>
+                  <strong>选择任务查看测评结果</strong>
+                  <p>新建任务后可从 Review Skill 生成检查项。执行结果由退出码和输出断言共同决定。</p>
+                </div>}
+          </div>
+        </>
       )}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
@@ -80,7 +90,7 @@ export default function EvalLoop() {
 
 // ===== 左栏：任务列表 =====
 
-function TaskList({ selected, onSelect, onCreate, showToast }) {
+function TaskList({ selected, onSelect, showToast }) {
   const confirmAction = useConfirm()
   const [tasks, setTasks] = useState([])
 
@@ -101,25 +111,18 @@ function TaskList({ selected, onSelect, onCreate, showToast }) {
   }
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <h1 className="page-title" style={{ margin: 0, fontSize: 17 }}>代码质量测评</h1>
-        <button className="btn btn-primary" style={{ fontSize: 12, padding: '4px 12px' }} onClick={onCreate}>+ 新建测评任务</button>
-      </div>
-      {tasks.length === 0 && (
-        <div className="card" style={{ color: 'var(--text-dim)', padding: '1.4rem', fontSize: 13 }}>
-          还没有测评任务。新建任务后可从 review skill 生成初版 eval，再逐条补成可执行检查。
-        </div>
-      )}
+    <div className="card task-index">
+      <h2>测评任务（{tasks.length}）</h2>
+      {tasks.length === 0 && <div className="empty">还没有测评任务</div>}
       {tasks.map(t => {
         const s = t.stats || {}
         const active = t.id === selected
         return (
-          <div key={t.id} className="card" onClick={() => onSelect(t.id)}
-            style={{ cursor: 'pointer', padding: '12px 14px', marginBottom: 10, borderColor: active ? 'var(--accent, #3b82f6)' : undefined, boxShadow: active ? '0 0 0 1px var(--accent, #3b82f6) inset' : undefined }}>
+          <div key={t.id} className={'task-row' + (active ? ' selected' : '')} onClick={() => onSelect(t.id)}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 14, fontWeight: 700, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.name}</span>
+              <button className="task-row-name" aria-current={active ? 'true' : undefined}>{t.name}</button>
               {t.supplierCode && <span className="hook-badge">{t.supplierCode}</span>}
+              <button className="task-remove" aria-label={`删除任务 ${t.name}`} onClick={e => remove(t, e)}><Icon name="trash" size={15}/></button>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <span data-tooltip="分母 = 已落地、真实执行出结果且计入评分的 eval；未落地/跳过/探针不计入" tabIndex={0}>
@@ -128,9 +131,6 @@ function TaskList({ selected, onSelect, onCreate, showToast }) {
               {(s.notLanded ?? 0) > 0 && <span className="hook-badge dim">未落地 {s.notLanded}</span>}
               {(s.skipped ?? 0) > 0 && <span className="hook-badge dim">跳过 {s.skipped}</span>}
               {(s.running ?? 0) > 0 && <span className="spinner" style={{ width: 9, height: 9 }} />}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-              <button className="btn" style={{ fontSize: 11, padding: '1px 8px', color: 'var(--error)' }} onClick={e => remove(t, e)}>删除</button>
             </div>
           </div>
         )
@@ -181,7 +181,7 @@ function CreateTask({ onBack, onCreated, showToast }) {
 
   return (
     <DraftPage ref={pageFormRef}><div style={{ maxWidth: 720, margin: '0 auto' }}>
-      <h1 className="page-title">📐 新建测评任务</h1>
+      <h1 className="page-title">新建测评任务</h1>
       <div className="card">
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <div className="form-group">
@@ -353,7 +353,7 @@ function TaskDetail({ taskId, showToast, onDeleted }) {
     <div>
       {/* 头部 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
-        <h1 className="page-title" style={{ margin: 0, fontSize: 18 }}>📐 {detail.name}</h1>
+        <h2 style={{ margin: 0, fontSize: 18 }}>{detail.name}</h2>
         {detail.supplierCode && <span className="hook-badge">{detail.supplierCode}</span>}
         <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>
           实例: {detail.instanceName || '未绑定'}{detail.instanceName ? '' : '（eval 在后端进程目录执行）'}

@@ -1,0 +1,21 @@
+.agent-glyph {
+  --tone: #6350bd;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 28%;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, var(--surface));
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -.03em;
+}
+.agent-glyph[data-hue="1"] { --tone: #0066c5; }
+.agent-glyph[data-hue="2"] { --tone: #116f5d; }
+.agent-glyph[data-hue="3"] { --tone: #934911; }
+.agent-glyph[data-hue="4"] { --tone: #ad3956; }
+.agent-glyph[data-hue="5"] { --tone: #236881; }
+[data-theme="dark"] .agent-glyph {
+  color: color-mix(in srgb, var(--tone) 39%, white);
+  background: color-mix(in srgb, var(--tone) 35%, var(--surface));
+}

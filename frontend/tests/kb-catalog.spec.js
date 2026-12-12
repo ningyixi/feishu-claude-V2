@@ -27,11 +27,11 @@ async function mockAll(page, instances) {
   return puts
 }
 
-test('知识库列表：卡片三态+搜索+详情弹窗磁盘目录', async ({ page }) => {
+test('知识库列表：目录三态+搜索+类型筛选+详情抽屉磁盘目录', async ({ page }) => {
   await mockAll(page, [])
   await page.goto('/kb-catalogs')
   await expect(page.locator('[data-kb-card="Mews"]')).toBeVisible()
-  await expect(page.locator('[data-kb-card="adhoc-9"]')).toContainText('⚡ 临时需求')
+  await expect(page.locator('[data-kb-card="adhoc-9"]')).toContainText('临时需求')
   await expect(page.locator('[data-kb-card="LegacyVendor"]')).toContainText('仅磁盘')
   await expect(page.locator('[data-kb-card="Mews"]')).toContainText('63 页')
 
@@ -40,6 +40,12 @@ test('知识库列表：卡片三态+搜索+详情弹窗磁盘目录', async ({ 
   await expect(page.locator('[data-kb-card="LegacyVendor"]')).toHaveCount(0)
   await page.fill('input[placeholder*="搜索"]', '')
 
+  const filters = page.getByRole('group', { name: '知识库类型' })
+  await filters.getByRole('button', { name: '临时需求' }).click()
+  await expect(page.locator('[data-kb-card]')).toHaveCount(1)
+  await expect(page.locator('[data-kb-card="adhoc-9"]')).toBeVisible()
+  await filters.getByRole('button', { name: /全部/ }).click()
+  await expect(page.locator('[data-kb-card]')).toHaveCount(3)
   await page.locator('[data-kb-card="Mews"]').click()
   const modal = page.locator('[data-kb-detail]')
   await expect(modal).toBeVisible()

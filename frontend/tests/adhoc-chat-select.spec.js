@@ -58,9 +58,20 @@ async function mockAdHoc(page, { pending = false } = {}) {
  */
 async function dragSelect(page, locator) {
   await locator.scrollIntoViewIfNeeded()
-  const box = await locator.boundingBox()
-  const y = box.y + Math.min(8, box.height / 4)
-  const x1 = box.x + 6
+  // Use the first painted text run, excluding card padding and borders.
+  const box = await locator.evaluate(element => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    while (walker.nextNode()) {
+      if (!walker.currentNode.textContent.trim()) continue
+      range.selectNodeContents(walker.currentNode)
+      const firstLine = Array.from(range.getClientRects()).find(rect => rect.width > 0)
+      if (firstLine) return firstLine.toJSON()
+    }
+    throw new Error('No visible text run to drag')
+  })
+  const y = box.y + box.height / 2
+  const x1 = box.x + 1
   const x2 = box.x + Math.min(box.width * 0.6, 320)
   await page.mouse.move(x1, y)
   await page.mouse.down()

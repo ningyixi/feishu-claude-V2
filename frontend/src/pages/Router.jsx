@@ -175,7 +175,7 @@ export default function Router() {
       restoreForm(updated, null)
       say('已保存 Router 配置')
       await load()
-    } catch (e) { say('⛔ ' + e.message, 'error') } finally { setSaving(false) }
+    } catch (e) { say(e.message, 'error') } finally { setSaving(false) }
   }
 
   async function simulateAsk() {
@@ -185,9 +185,9 @@ export default function Router() {
     setSimming(true)
     try {
       const d = await (await fetch('/api/router/simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: q }) })).json()
-      if (d.ok) { setSimAnswer(d.answer || ''); say('✅ 模拟完成——去你的飞书私聊看带🧪的答案') }
-      else say('⛔ ' + (d.brief || '模拟失败'))
-    } catch (e) { say('⛔ ' + e.message) } finally { setSimming(false) }
+      if (d.ok) { setSimAnswer(d.answer || ''); say('模拟完成，答案已发送到你的飞书私聊') }
+      else say(d.brief || '模拟失败', 'error')
+    } catch (e) { say(e.message, 'error') } finally { setSimming(false) }
   }
 
   async function testMsg() {
@@ -195,8 +195,8 @@ export default function Router() {
     setTesting(true)
     try {
       const d = await (await fetch('/api/router/test-message', { method: 'POST' })).json()
-      say(d.ok ? '✅ 已以你的账号给你发了测试消息（去飞书看）' : '⛔ ' + (d.brief || '发送失败'))
-    } catch (e) { say('⛔ ' + e.message) } finally { setTesting(false) }
+      say(d.ok ? '测试消息已发送到你的飞书私聊' : (d.brief || '发送失败'), d.ok ? 'success' : 'error')
+    } catch (e) { say(e.message, 'error') } finally { setTesting(false) }
   }
 
   if (!form) return <div className="card">{toast?.msg || '加载中…'}</div>
@@ -232,8 +232,8 @@ export default function Router() {
             <div className="modal-body">
               {configuring && <>
                 {!form.exists && (
-                  <div className="card" style={{ padding: '12px 16px', marginBottom: 16, borderLeft: '3px solid #3b82f6', fontSize: 13 }}>
-                    👋 还没保存过配置。先去 <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer">飞书开发者后台</a> 建一个机器人应用
+                  <div className="card" style={{ padding: '12px 16px', marginBottom: 16, fontSize: 13 }}>
+                    尚未配置。请前往 <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer">飞书开发者后台</a> 建一个机器人应用
                     （开启「消息与群组」权限 + 事件订阅 im.message.receive_v1），把 App ID / App Secret 填到下面点保存。
                   </div>
                 )}
@@ -308,12 +308,12 @@ export default function Router() {
                   <div className="card" style={{ padding: '12px 16px', marginTop: 16, fontSize: 12.5 }}>
                     <div style={{ fontWeight: 700, marginBottom: 6 }}>私聊轮询状态（以你的账号扫 /ai 提问）</div>
                     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', color: 'var(--text-dim)' }}>
-                      <span>轮询：<b style={{ color: poll.running ? '#16a34a' : '#dc2626' }}>{poll.running ? '进行中' : '未运行'}</b></span>
+                      <span>轮询：<b style={{ color: poll.running ? 'var(--ok)' : 'var(--danger)' }}>{poll.running ? '进行中' : '未运行'}</b></span>
                       <span>已代答：<b>{poll.processedTotal || 0}</b> 条</span>
                       {poll.lastPollAt && <span>上次扫描：{String(poll.lastPollAt).slice(0, 19).replace('T', ' ')}</span>}
                     </div>
                     {poll.lastError && (
-                      <div style={{ marginTop: 8, color: '#b45309' }}>⚠ {poll.lastError}
+                      <div style={{ marginTop: 8, color: 'var(--danger)' }}>⚠ {poll.lastError}
                         <div style={{ marginTop: 4, color: 'var(--text-dim)' }}>若为登录失效，服务器执行 <code>lark-cli auth login</code> 后自动恢复。</div>
                       </div>
                     )}
@@ -324,7 +324,7 @@ export default function Router() {
               {panel === 'test' && <>
                 <ProtocolCheck options={targetOptions} />
                 {!form.exists && <p>模拟飞书提问前，请先保存 Router 配置。</p>}
-                {form.exists && <button className="btn" onClick={testMsg} disabled={testing}>📨 自测私聊链路</button>}
+                {form.exists && <button className="btn" onClick={testMsg} disabled={testing}>自测私聊链路</button>}
                 <div className="card" style={{ padding: '14px 20px', marginTop: 14 }}>
                   <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>模拟飞书提问</div>
                   <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 10 }}>
@@ -353,12 +353,12 @@ export default function Router() {
                   <div data-qa-list>
                     {qa.map(r => (
                       <div key={r.id} data-qa-row style={{ borderBottom: '1px solid var(--border, #eee)', padding: '8px 2px', fontSize: 12.5 }}>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-dim)', fontSize: 11.5 }}>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-dim)', fontSize: 12 }}>
                           <span>{String(r.createdAt || '').slice(5, 16).replace('T', ' ')}</span>
-                          <span className="hook-badge dim">{{ dm: '💬 私聊', group: '👥 群聊', simulation: '🧪 模拟' }[r.channel] || r.channel}</span>
+                          <span className="hook-badge dim">{{ dm: '私聊', group: '群聊', simulation: '模拟' }[r.channel] || r.channel}</span>
                           <span>来自 <code>{r.sender}</code></span>
-                          <span>→ {r.targetName}{!r.answered && ' · ⚠未实质回答'}</span>
-                          {r.sendError && <span data-qa-senderr style={{ color: '#dc2626' }}>✉ 送达失败：{r.sendError.slice(0, 80)}</span>}
+                          <span>→ {r.targetName}{!r.answered && ' · 未实质回答'}</span>
+                          {r.sendError && <span data-qa-senderr style={{ color: 'var(--danger)' }}>送达失败：{r.sendError.slice(0, 80)}</span>}
                         </div>
                         <div style={{ marginTop: 4 }}><b>问：</b>{(r.question || '').slice(0, 400)}</div>
                         <div style={{ marginTop: 2, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}><b>答：</b>{(r.answer || '').slice(0, 600)}{(r.answer || '').length > 600 ? '…' : ''}</div>
@@ -381,7 +381,7 @@ function Field({ label, hint, children }) {
     <div className="form-group" style={{ marginBottom: 14 }}>
       <label className="form-label" style={{ display: 'block', marginBottom: 5 }}>{label}</label>
       {children}
-      {hint && <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 4 }}>{hint}</div>}
+      {hint && <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>{hint}</div>}
     </div>
   )
 }
