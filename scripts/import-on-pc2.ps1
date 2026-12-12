@@ -17,9 +17,13 @@ SOURCE $($dump.FullName.Replace('\','/'));
 & mysql --user=feishu --host=127.0.0.1 --port=3306 -p -e $sql
 if ($LASTEXITCODE -ne 0) { throw "导入失败 exit=$LASTEXITCODE" }
 
-# 3) 知识库磁盘目录
-robocopy (Join-Path $src 'supplier-kb') 'D:\feishu-claude-data\supplier-kb' /MIR /R:2 /W:2 /NFL /NDL /NJH | Out-Null
-$LASTEXITCODE = 0
+# 3) 知识库磁盘目录（仅当快照带了才导——默认导出只有 SQL，不带 kb）
+if (Test-Path (Join-Path $src 'supplier-kb')) {
+    robocopy (Join-Path $src 'supplier-kb') 'D:\feishu-claude-data\supplier-kb' /MIR /R:2 /W:2 /NFL /NDL /NJH | Out-Null
+    $LASTEXITCODE = 0
+} else {
+    Write-Host "快照未含 supplier-kb，跳过（本次只同步数据库）"
+}
 New-Item -ItemType Directory -Force -Path 'D:\feishu-claude-data\run' | Out-Null
 
 Write-Host @"
