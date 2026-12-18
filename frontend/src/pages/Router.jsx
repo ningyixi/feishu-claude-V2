@@ -279,7 +279,7 @@ export default function Router() {
                   </Field>
                   <Field label="模型" hint="留空跟随网关默认">
                     <input className="form-input" data-router-model value={form.claudeModel}
-                      onChange={e => upd({ claudeModel: e.target.value })} placeholder="qwen3.8-flash-anthropic" />
+                      onChange={e => upd({ claudeModel: e.target.value })} placeholder="deepseek-v4.1-flash[1m]" />
                   </Field>
                   <Field label="沙箱档位">
                     <select className="form-input" value={form.sandboxLevel}

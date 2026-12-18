@@ -54,6 +54,11 @@ const MODELS = [
     label: 'Qwen3.8 Flash（轻量快速 · 多模态）',
     desc: '轻量快速模型，响应快、成本低，适合简单任务。实测支持图片/表情包识别。',
   },
+  {
+    value: 'deepseek-v4.1-flash[1m]',
+    label: 'DeepSeek V4.1 Flash（轻量快速 · 1M 上下文）',
+    desc: 'DeepSeek V4.1 Flash 轻量快速模型，支持 1M 长上下文，响应快、成本低。',
+  },
 ]
 
 const STATUS_COLORS = {
