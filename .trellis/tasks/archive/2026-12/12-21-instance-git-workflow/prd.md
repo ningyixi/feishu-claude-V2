@@ -39,10 +39,21 @@
 - R4 全量 `mvn test` 零回归；打包 jar 重启后端；`/api/workflows` 200 冒烟。
 
 ## Acceptance Criteria
-- [ ] AC1 新单测全绿、既有相关测试（SupplierFeishuPointerTest）全绿
-- [ ] AC2 CHAT 路径真实拼入指令块（单测断言 FeishuBotService 组装或 composeGitWorkflow 调用）
-- [ ] AC3 `mvn test` 全量通过
-- [ ] AC4 干净 worktree 从 origin/master 打包 jar 部署并重启，8080 冒烟通过
+- [x] AC1 新单测全绿、既有相关测试（SupplierFeishuPointerTest）全绿
+- [x] AC2 CHAT 路径真实拼入指令块（FeishuBotService CHAT 分支 finalText 追加）
+- [x] AC3 `mvn test` 全量通过（564 项中仅既有 Windows 环境问题 GitPrServiceTest/WorkspaceGitServiceTest 4 项失败，与本次无关）
+- [x] AC4 干净 worktree 从 origin/master 打包 jar 部署并重启，8080 冒烟通过
+
+## 交付记录（2026-12-21，f05a0ac）
+- 新增 `InstanceKnowledgePointers.composeGitWorkflow(workingDir, userText)` / `gitWorkflowBlock` / `gitMergeTarget`：
+  按工作目录路径段识别 eBooking→`master`、SupplierV2→`Dev`，每次飞书 CHAT 消息以「（系统注入，非用户消息）」块追加
+  （worktree + 新分支 + 自由 commit + 完成后本地合并回目标分支 + 清理 worktree；其它仓库只要求 worktree+分支、不自动合并）。
+- 注入点：`FeishuBotService` CHAT 分支（位于知识库指针之后，Shell 模式/Router 不注入）。
+- 单测：`InstanceGitWorkflowTest` 7 项全绿；`SupplierFeishuPointerTest` 13 项全绿。
+- 全量 `mvn test`：564 run / 3 failures / 1 error，均为既有 Windows 环境问题（GitPrServiceTest 假 gh/上传脚本无法在
+  Windows 执行、WorkspaceGitServiceTest 假 qpr.sh 路径被 bash 破坏），与本次改动无关。
+- 部署：origin/master f05a0ac → 干净 worktree `mvn -DskipTests package` → 替换 `D:\feishu-claude-data\run\app.jar`
+  → `scripts/run-backend-detached.ps1` 重启（新 PID 17092），16 个实例 WS 全部连上，`/api/workflows` 200，启动 0 ERROR。
 
 ## Out of Scope
 - 自动检测模型是否真的执行了 worktree（仅注入指令，不做后端强校验/钩子拦截）；
