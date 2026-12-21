@@ -1,8 +1,15 @@
 package com.lark.oapi.sample.ws.service;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -208,5 +215,56 @@ class MeegleCliStoryTest {
         MeegleCli.StoryDoc d = MeegleCli.parseStoryWorkitem(json);
         assertEquals("OK", d.kind());
         assertTrue(d.markdown().contains("供应商将餐食信息返回在description中"), "key/value 形态的 description 必须取到");
+    }
+
+    // ===== 12-21 评论多行截断修复：argv 经 JSON 环境变量 + node 启动器到达 meegle CLI =====
+
+    @Test
+    void argvJsonEscapesRealNewlinesAndRoundTrips() {
+        List<String> args = List.of("comment", "add", "--content",
+                "- 背景：a\n- 我做了什么：\"改\" C:\\路径 & | %\n- 校验通过的办法：c", "中文");
+        String json = MeegleCli.argvJson(args);
+        assertFalse(json.contains("\n"), "JSON 载荷不得含真换行（Windows argv 会截断）");
+        assertFalse(json.contains("\r"));
+        JsonArray back = JsonParser.parseString(json).getAsJsonArray();
+        assertEquals(args.size(), back.size());
+        for (int i = 0; i < args.size(); i++) assertEquals(args.get(i), back.get(i).getAsString());
+    }
+
+    @Test
+    void commentAddArgsKeepsMultilineContentAsSingleToken() {
+        MeegleCli.StoryRef ref = new MeegleCli.StoryRef("dida", "7209654351");
+        String content = "- 背景：a\n- 我做了什么：b\n- 校验通过的办法：c";
+        List<String> args = MeegleCli.commentAddArgs(ref, content);
+        assertEquals("7209654351", args.get(args.indexOf("--work-item-id") + 1));
+        assertEquals("dida", args.get(args.indexOf("--project-key") + 1));
+        assertEquals(content, args.get(args.indexOf("--content") + 1));
+    }
+
+    @Test
+    void buildCommandUsesLauncherOnlyOnWindows() {
+        List<String> args = List.of("comment", "add", "--content", "a\nb");
+        List<String> win = MeegleCli.buildCommand("C:/meegle.js", args, true);
+        assertEquals(List.of("node", "-e", MeegleCli.WIN_ARGV_LAUNCHER), win);
+        List<String> posix = MeegleCli.buildCommand("C:/meegle.js", args, false);
+        assertEquals("node", posix.get(0));
+        assertEquals("C:/meegle.js", posix.get(1));
+        assertEquals(args, posix.subList(2, posix.size()));
+    }
+
+    @Test
+    void windowsLauncherDeliversMultilineQuotedArgsIntact(@TempDir Path dir) throws Exception {
+        if (!MeegleCli.isWindows()) return;   // 该通道只在 Windows 启用（POSIX 本来就原样传 argv）
+        Path echo = dir.resolve("echo-argv.cjs");
+        Files.writeString(echo, "console.log(JSON.stringify(process.argv.slice(2)));\n");
+        List<String> args = List.of("comment", "add", "--content",
+                "- 背景：a\n- 我做了什么：\"改\" C:\\路径 & | %\n- 校验通过的办法：c");
+        Process p = MeegleCli.newProcessBuilder(echo.toAbsolutePath().toString(), args, true)
+                .redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        assertEquals(0, p.waitFor(), "启动器退出码异常，输出: " + out);
+        JsonArray got = JsonParser.parseString(out).getAsJsonArray();
+        assertEquals(args.size(), got.size(), "子进程收到的 argv 数量不符: " + out);
+        for (int i = 0; i < args.size(); i++) assertEquals(args.get(i), got.get(i).getAsString(), "第 " + i + " 个参数被破坏");
     }
 }

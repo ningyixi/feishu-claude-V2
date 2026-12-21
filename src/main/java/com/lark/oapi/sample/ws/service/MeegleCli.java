@@ -1,5 +1,6 @@
 package com.lark.oapi.sample.ws.service;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -212,15 +213,56 @@ public final class MeegleCli {
         return found.isEmpty() ? null : found;
     }
 
+    /**
+     * Windows 启动器脚本（单行、无空格无双引号）：argv 以 JSON 经环境变量 MEEGLE_ARGS 传入，
+     * 再由 node spawnSync 调 meegle.js。根因（12-21 现网）：Java ProcessBuilder→node 的 argv
+     * 在真换行处截断（story 评论只剩「- 背景」一行，后两条 bullet + 后续参数全丢），而 node
+     * spawn 会正确引用参数，换行/引号/反斜杠/&|% 原样到达子进程。
+     */
+    static final String WIN_ARGV_LAUNCHER =
+            "const{spawnSync}=require('child_process');"
+                    + "const r=spawnSync(process.execPath,[process.env.MEEGLE_ENTRY,...JSON.parse(process.env.MEEGLE_ARGS)],{stdio:'inherit'});"
+                    + "process.exit(r.status==null?1:r.status);";
+
+    static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
+    }
+
+    /** argv → JSON 数组字符串（换行/引号/反斜杠全部 JSON 转义，无真换行；经环境变量传递） */
+    static String argvJson(List<String> args) {
+        JsonArray a = new JsonArray();
+        for (String s : args) a.add(s == null ? "" : s);
+        return a.toString();
+    }
+
+    /** 实际命令行：Windows 走 node -e 启动器（argv 走环境变量）；其它平台 node entry args 直连 */
+    static List<String> buildCommand(String entry, List<String> args, boolean windows) {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("node");
+        if (windows) {
+            cmd.add("-e");
+            cmd.add(WIN_ARGV_LAUNCHER);
+        } else {
+            cmd.add(entry);
+            cmd.addAll(args);
+        }
+        return cmd;
+    }
+
+    static ProcessBuilder newProcessBuilder(String entry, List<String> args, boolean windows) {
+        ProcessBuilder pb = new ProcessBuilder(buildCommand(entry, args, windows));
+        if (windows) {
+            pb.environment().put("MEEGLE_ENTRY", entry);
+            pb.environment().put("MEEGLE_ARGS", argvJson(args));
+        }
+        return pb;
+    }
+
     /** 执行一次 meegle 命令（args 不含 node/入口前缀）；超时杀树，异常不外抛为进程类错误 */
     static Run run(List<String> args, int timeoutSec) throws IOException {
         String entry = meegleEntry();
         if (entry == null) throw new IOException("未找到 meegle CLI（node_modules/@lark-project/meegle/bin/meegle.js 不在 PATH 覆盖的 npm 前缀下）");
-        List<String> cmd = new ArrayList<>();
-        cmd.add("node");
-        cmd.add(entry);
-        cmd.addAll(args);
-        Process p = new ProcessBuilder(cmd).start();
+        Process p = newProcessBuilder(entry, args, isWindows()).start();
         StringBuilder so = new StringBuilder(), se = new StringBuilder();
         Thread r1 = BlockingIoThreads.start("meegle-out", () -> drain(p.getInputStream(), so));
         Thread r2 = BlockingIoThreads.start("meegle-err", () -> drain(p.getErrorStream(), se));
@@ -259,14 +301,19 @@ public final class MeegleCli {
         }
     }
 
+    /** comment add 命令行参数（content 作为单个 token 原样传递；多行截断由 run 的启动器通道兜住） */
+    static List<String> commentAddArgs(StoryRef ref, String content) {
+        return List.of("comment", "add",
+                "--work-item-id", ref.workItemId(),
+                "--project-key", ref.simpleName(),
+                "--content", content,
+                "--format", "json");
+    }
+
     /** 向 story 发一条 markdown 评论（work_item_id/simpleName 已由 parseStoryRef 白名单化，argv 传递无注入面） */
     public static Outcome addComment(StoryRef ref, String content) {
         try {
-            Run r = run(List.of("comment", "add",
-                    "--work-item-id", ref.workItemId(),
-                    "--project-key", ref.simpleName(),
-                    "--content", content,
-                    "--format", "json"), 60);
+            Run r = run(commentAddArgs(ref, content), 60);
             String out = r.stdout().isBlank() ? r.stderr() : r.stdout();
             return classifyResult(out, r.exit());
         } catch (IOException e) {

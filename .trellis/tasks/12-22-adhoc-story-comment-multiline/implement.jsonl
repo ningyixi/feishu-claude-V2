@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Windows 子进程 CLI 参数/测试/构建纪律"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "外部写调用结果分类与失败可见性"}
