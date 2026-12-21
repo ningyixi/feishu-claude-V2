@@ -31,6 +31,8 @@ class InstanceKnowledgePointers {
     static final int POINTER_MAX_BLOCKS = 3;
     /** 指针后缀总字符预算（超出截掉尾部块，用户消息永不被挤掉） */
     static final int POINTER_BUDGET_CHARS = 2400;
+    /** 系统注入块统一标记（防 agent 把注入内容当作用户话语） */
+    static final String SYSTEM_INJECT_MARKER = "（系统注入，非用户消息）";
 
     // ===== 供应商知识库指针（②a） =====
 
@@ -96,6 +98,53 @@ class InstanceKnowledgePointers {
             blocks++;
         }
         if (suffix.length() == 0) return base;
-        return base + "\n\n（系统注入，非用户消息）\n" + suffix;
+        return base + "\n\n" + SYSTEM_INJECT_MARKER + "\n" + suffix;
+    }
+
+    // ===== Git worktree 工作流指令（每次飞书 CHAT 消息附加） =====
+
+    /**
+     * 根据实例工作目录识别仓库并返回 worktree 完成后的本地合并目标分支：
+     * eBooking → {@code master}；SupplierV2 → {@code Dev}；其它目录 → {@code null}（不自动合并）。
+     * 按路径段大小写不敏感匹配（兼容 Windows 反斜杠、末尾斜杠、子目录），避免 myebooking 之类误命中。
+     */
+    static String gitMergeTarget(String workingDir) {
+        String p = workingDir == null ? "" : workingDir.trim().replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        while (p.endsWith("/") && p.length() > 1) p = p.substring(0, p.length() - 1);
+        if (p.isEmpty()) return null;
+        String padded = "/" + p + "/";
+        if (padded.contains("/ebooking/")) return "master";
+        if (padded.contains("/supplierv2/")) return "Dev";
+        return null;
+    }
+
+    /** 工作流指令块正文（纯组装，可单测）：eBooking/SupplierV2 带自动合并目标，其它仓库只要求 worktree + 新分支。 */
+    static String gitWorkflowBlock(String workingDir) {
+        String target = gitMergeTarget(workingDir);
+        if (target == null) {
+            return "【Git 工作流（帮我干活时遵守）】\n"
+                    + "只有我让你改代码/干活时走以下流程，普通问答忽略：\n"
+                    + "1. 不要在主工作区或主分支上直接改。先 `git worktree add <仓库同级的临时目录> -b <新分支名>` 新建独立 worktree 和新分支，之后都在这个 worktree 的新分支里工作。\n"
+                    + "2. 在新分支里可以自由 `git commit`，提交信息写清楚改了什么。\n"
+                    + "3. 本仓库没有配置自动合并目标分支：做完后不要自动合并，在回复里告诉我新分支名、worktree 路径和改动摘要。";
+        }
+        String repo = "master".equals(target) ? "eBooking" : "SupplierV2";
+        return "【Git 工作流（帮我干活时遵守）】\n"
+                + "当前仓库是 " + repo + "，合并目标是主仓库本地 `" + target + "` 分支。只有我让你改代码/干活时走以下流程，普通问答忽略：\n"
+                + "1. 不要在主工作区或主分支上直接改。先 `git worktree add <仓库同级的临时目录> -b <新分支名> " + target + "` 新建独立 worktree 并基于本地 `" + target + "` 开新分支，之后都在这个 worktree 的新分支里工作。\n"
+                + "2. 在新分支里可以自由 `git commit`，提交信息写清楚改了什么。\n"
+                + "3. 全部改完并验证通过后，自动把新分支合并进主仓库本地 `" + target + "`：回主仓库执行 `git checkout " + target + " && git merge --no-edit <新分支名>`（只做本地合并，不要 git push）。\n"
+                + "4. 合并成功后执行 `git worktree remove <worktree目录>` 清理临时 worktree，并在回复里说明新分支名和合并结果。\n"
+                + "5. 主工作区已有未提交改动时不要丢弃或覆盖；合并有冲突先解决，解决不了就如实告诉我，不要强推。";
+    }
+
+    /**
+     * 把 Git worktree 工作流指令拼到用户文本之后（飞书 CHAT 路径每条消息都注入）。
+     * 原文永远在最前且一字不动；任何输入都不抛异常。
+     */
+    static String composeGitWorkflow(String workingDir, String userText) {
+        String base = userText == null ? "" : userText;
+        String block = gitWorkflowBlock(workingDir);
+        return base + "\n\n" + SYSTEM_INJECT_MARKER + "\n" + block;
     }
 }

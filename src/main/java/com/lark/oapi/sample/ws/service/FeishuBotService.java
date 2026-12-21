@@ -659,6 +659,8 @@ public class FeishuBotService {
             // ②a 供应商知识库指针：拼在用户文本之后（图片消息则拼在说明文案之后），Shell/命令分支不经过这里
             String finalText = InstanceKnowledgePointers.composePointers(
                     knowledgePointers.buildSupplierPointers(instanceId), text);
+            // 12-21：每次飞书对话都注入 Git worktree 工作流指令（eBooking→本地 master，SupplierV2→本地 Dev）
+            finalText = InstanceKnowledgePointers.composeGitWorkflow(dir, finalText);
             try {
                 // 流式卡片控制器：CardKit 原地增量更新，完成判定由协议 result 事件驱动（零等待）
                 boolean isGroup = "group".equals(chatType);

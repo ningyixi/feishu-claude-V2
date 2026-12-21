@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "构建/测试/提交纪律与回归要求"}
+{"file": ".trellis/spec/backend/supplier-context.md", "reason": "实例/供应商上下文注入契约参考"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "增强信息失败静默、不得影响主链路的既有纪律"}
