@@ -35,10 +35,22 @@
 - R5 提交并 push；干净 worktree 从 origin/master 打包、重启后端并冒烟。
 
 ## Acceptance Criteria
-- [ ] AC1 新单测全绿、既有 MeegleCliStoryTest/AdHocServiceTest 全绿
-- [ ] AC2 全量 `mvn test` 仅剩既有 Windows 环保失败（GitPrServiceTest/WorkspaceGitServiceTest）
-- [ ] AC3 代码提交并 push 到 origin/master
-- [ ] AC4 部署重启完成，/api/workflows 200，启动日志 0 ERROR
+- [x] AC1 新单测全绿、既有 MeegleCliStoryTest/AdHocServiceTest 全绿（24 + 47 全绿）
+- [x] AC2 全量 `mvn test` 仅剩既有 Windows 环保失败（GitPrServiceTest/WorkspaceGitServiceTest）
+- [x] AC3 代码提交并 push 到 origin/master（889f171）
+- [x] AC4 部署重启完成（PID 34992），/api/workflows 200，启动日志 0 ERROR
+
+## 交付记录（2026-12-22，889f171）
+- 根因实证：Java ProcessBuilder→node 的 argv 在真换行截断（探针复现：多行 --content 只剩第一行），
+  story 评论因此只落了「- 背景」第一行；实例原始回复的 3 行块（背景/我做了什么/校验通过的办法）完整存在于 session jsonl。
+- 修复：`MeegleCli` Windows 下改走 node 启动器，argv 序列化为 JSON 经 `MEEGLE_ARGS` 环境变量传入，
+  spawnSync 调 meegle.js；非 Windows 保持不变。`commentAddArgs` 抽出纯函数。
+- 契约强化：`AdHocService.storyCommentContract` 明确必须写清完成的动作和校验情况，背景可一句带过。
+- 单测：`MeegleCliStoryTest` 新增 4 项（argvJson 往返/commentAddArgs/buildCommand/Windows 启动器实跑回合），
+  实测 echo 脚本收到的多行+引号+反斜杠+`&|%` argv 与入参逐字相等。
+- 部署：origin/master 889f171 干净 worktree `mvn -DskipTests package` → 替换 `D:\feishu-claude-data\run\app.jar`
+  → 重启（PID 34992），15+ 实例 WS 连接、健康检查 200、启动 0 ERROR。
+- 未向真实 story 实发测试评论（外部不可逆，由用户下次实际对话验收）。
 
 ## Out of Scope
 - 不新增「解析/Wiki 编译等流水线动作」自动发评论（本次先修复已有对话动作评论只送第一行的缺陷；
