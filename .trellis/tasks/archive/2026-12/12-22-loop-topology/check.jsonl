@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "验收：导航、移动端溢出、深浅主题"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "验收：构建自 pushed 状态、接口实测"}
