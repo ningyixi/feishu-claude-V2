@@ -63,7 +63,7 @@ test('compact navigation opens by keyboard, dismisses on Escape and closes after
   const nav = page.locator('.workspace-nav')
   await expect(nav).toBeHidden()
   await toggle.press('Enter')
-  await expect(nav.getByRole('link')).toHaveCount(10)
+  await expect(nav.getByRole('link')).toHaveCount(11)
   await nav.getByRole('link', {name:'Router'}).focus()
   await page.keyboard.press('Escape')
   await expect(nav).toBeHidden()

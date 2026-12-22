@@ -7,6 +7,7 @@ import Supplier from './pages/Supplier'
 import EvalLoop from './pages/EvalLoop'
 import QuickProbe from './pages/QuickProbe'
 import AdHoc from './pages/AdHoc'
+import Loop from './pages/Loop'
 import Employees from './pages/Employees'
 import KbCatalogs from './pages/KbCatalogs'
 import Router from './pages/Router'
@@ -26,6 +27,7 @@ const GROUPS = [
   {
     title: '工作区',
     items: [
+      { to: '/loop', icon: 'loop', title: 'Loop' },
       { to: '/supplier', icon: 'supplier', title: '供应商工作台' },
       { to: '/ad-hoc', icon: 'adhoc', title: '临时需求' },
       { to: '/kb-catalogs', icon: 'kb', title: '知识库列表' },
@@ -119,7 +121,7 @@ function Panel() {
       <div className="workspace-footer"><Appearance /></div>
     </aside>
     <div className="workspace-content">
-      <main id="workspace-main" className="main" tabIndex={-1}><Routes><Route path="/" element={<Instances/>}/><Route path="/e2e" element={<E2ETest/>}/><Route path="/hooks" element={<Hooks/>}/><Route path="/supplier" element={<Supplier/>}/><Route path="/eval-loop" element={<EvalLoop/>}/><Route path="/quick-probe" element={<QuickProbe/>}/><Route path="/ad-hoc" element={<AdHoc/>}/><Route path="/kb-catalogs" element={<KbCatalogs/>}/><Route path="/router" element={<Router/>}/><Route path="/employees" element={<Employees/>}/></Routes></main>
+      <main id="workspace-main" className="main" tabIndex={-1}><Routes><Route path="/" element={<Instances/>}/><Route path="/e2e" element={<E2ETest/>}/><Route path="/hooks" element={<Hooks/>}/><Route path="/supplier" element={<Supplier/>}/><Route path="/loop" element={<Loop/>}/><Route path="/eval-loop" element={<EvalLoop/>}/><Route path="/quick-probe" element={<QuickProbe/>}/><Route path="/ad-hoc" element={<AdHoc/>}/><Route path="/kb-catalogs" element={<KbCatalogs/>}/><Route path="/router" element={<Router/>}/><Route path="/employees" element={<Employees/>}/></Routes></main>
     </div>
   </div>
 }
