@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Windows 子进程启动约定、构建自 pushed 状态、防御性恢复"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "错误返回与日志规范"}
