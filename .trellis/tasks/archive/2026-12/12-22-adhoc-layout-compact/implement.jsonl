@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "工作区布局与目录约定、质量检查要求"}
+{"file": ".trellis/spec/frontend/floating-ui.md", "reason": "任务目录抽屉复用 Surface，需遵守浮动层契约"}
