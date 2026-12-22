@@ -83,7 +83,7 @@ function useFormGuard(root, enabled, suppliedDirty) {
 }
 
 /** One behaviour foundation; the native top layer provides modal focus containment and inert background. */
-export function Surface({ kind = 'dialog', onClose, label, form = false, dirty, children }) {
+export function Surface({ kind = 'dialog', onClose, label, form = false, dirty, className, children }) {
   const root = useRef(null)
   const opener = useRef(null)
   const titleId = useId()
@@ -103,7 +103,7 @@ export function Surface({ kind = 'dialog', onClose, label, form = false, dirty, 
   const closeButton = <button type="button" className="btn surface-close" data-surface-close aria-label="关闭" onClick={close}>×</button>
   const body = <Form.Provider value={guard}>{isValidElement(children) ? cloneElement(children, {}, closeButton, children.props.children) : <>{closeButton}{children}</>}</Form.Provider>
   if (kind === 'page') return pageHost && createPortal(<section ref={root} className="page-surface" aria-label={label} onInput={guard.changed} onChange={guard.changed} onClickCapture={guard.capture}>{body}</section>, pageHost)
-  return createPortal(<dialog ref={root} className={`modal-mask surface-host surface-${kind}`} aria-label={label} aria-labelledby={label ? undefined : titleId}
+  return createPortal(<dialog ref={root} className={`modal-mask surface-host surface-${kind}${className ? ` ${className}` : ''}`} aria-label={label} aria-labelledby={label ? undefined : titleId}
     onCancel={event => { event.preventDefault(); close() }} onClick={event => { if (event.target === root.current) close() }}
     onInput={guard.changed} onChange={guard.changed} onClickCapture={guard.capture}>{body}</dialog>, window.document.body)
 }

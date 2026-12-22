@@ -1,7 +1,7 @@
 import Icon from '../components/ui/Icon'
 import './TaskPages.css'
 import Toast from '../components/ui/Toast'
-import { useConfirm, DraftPage } from '../components/ui/FloatingUI'
+import { useConfirm, DraftPage, Surface } from '../components/ui/FloatingUI'
 import { useState, useEffect, useRef, memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -43,73 +43,96 @@ function elapsedLabel(createdAt) {
   return `已运行 ${Math.floor(s / 60)} 分 ${String(s % 60).padStart(2, '0')} 秒`
 }
 
-// ===== 主页面（左侧任务列表 + 右侧表单/详情） =====
+// ===== 主页面（工具栏 + 任务目录抽屉/空闲目录 + 任务表单/详情） =====
 
 export default function AdHoc() {
   const [route, setRoute] = useSearchParams()
   const taskId = /^\d+$/.test(route.get('task') || '') ? Number(route.get('task')) : null
   const creating = route.get('view') === 'create'
   const [toast, setToast] = useState(null)
+  const [tasks, setTasks] = useState([])
+  const [dirOpen, setDirOpen] = useState(false)
+  const confirmAction = useConfirm()
 
   function showToast(msg, type) {
     setToast({ msg, type })
     setTimeout(() => setToast(null), 3500)
   }
 
+  const loadTasks = () => fetch('/api/ad-hoc-tasks').then(r => r.ok ? r.json() : []).then(rows => { if (Array.isArray(rows)) setTasks(rows) }).catch(() => {})
+  useEffect(() => {
+    loadTasks()
+    const t = setInterval(loadTasks, 5000)
+    return () => clearInterval(t)
+  }, [])
+
+  async function removeTask(task, e) {
+    e?.stopPropagation()
+    if (!await confirmAction({ kind: 'popconfirm', title: '删除临时需求任务？', body: `删除任务「${task.name}」？任务记录、对话流水与专属知识库条目将清除，删除后无法恢复。`, confirmLabel: '删除任务' })) return
+    const res = await fetch(`/api/ad-hoc-tasks/${task.id}`, { method: 'DELETE' })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); return showToast(d.error || '删除失败', 'error') }
+    showToast('已删除', 'success')
+    loadTasks()
+    if (taskId === task.id) setRoute({})
+  }
+
+  function selectTask(id) {
+    setDirOpen(false)
+    setRoute({ task: String(id) })
+  }
+
+  // 任务目录不常驻：干活（看任务详情/新建）时收进工具栏抽屉，空闲时内联展示方便一键进入
+  const working = creating || !!taskId
+
   return (
-    <div>
+    <div className="adhoc-page">
       <header className="task-toolbar">
         <h1 className="page-title">临时需求</h1>
-        {!creating && <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>
-          <Icon name="plus" size={16}/>新建任务
-        </button>}
+        <div className="task-toolbar-actions">
+          {working && (
+            <button type="button" className="btn task-dir-toggle" data-task-dir-toggle
+              aria-haspopup="dialog" aria-expanded={dirOpen} onClick={() => setDirOpen(true)}>
+              <Icon name="folder" size={15}/>任务目录<span className="task-dir-count">{tasks.length}</span>
+            </button>
+          )}
+          {!creating && <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>
+            <Icon name="plus" size={16}/>新建任务
+          </button>}
+        </div>
       </header>
 
-      <div className="task-columns">
-        <TaskListPane selectedId={creating ? null : taskId}
-          onSelect={id => setRoute({ task: String(id) })} showToast={showToast} />
-        <div>
-          {creating && <CreateTask onDone={id => setRoute(id ? { task: String(id) } : {})} showToast={showToast} />}
-          {!creating && taskId && <TaskDetail key={taskId} taskId={taskId} onDeleted={() => setRoute({})} showToast={showToast} />}
-          {!creating && !taskId && (
-            <div className="task-idle">
-              <Icon name="adhoc" size={34}/>
-              <strong>选择任务或新建任务</strong>
-              <p>绑定实例后即可对话，消息与飞书私聊共享上下文。材料可稍后添加，解析和编译 Wiki 都需手动启动。</p>
-            </div>
-          )}
+      {creating && <CreateTask onDone={id => setRoute(id ? { task: String(id) } : {})} showToast={showToast} />}
+      {!creating && taskId && <TaskDetail key={taskId} taskId={taskId} onDeleted={() => setRoute({})} showToast={showToast} />}
+      {!working && (
+        <div className="task-columns task-columns-idle">
+          <TaskListPane tasks={tasks} selectedId={null} onSelect={selectTask} onRemove={removeTask} />
+          <div className="task-idle">
+            <Icon name="adhoc" size={34}/>
+            <strong>选择任务或新建任务</strong>
+            <p>绑定实例后即可对话，消息与飞书私聊共享上下文。材料可稍后添加，解析和编译 Wiki 都需手动启动。</p>
+          </div>
         </div>
-      </div>
+      )}
+
+      {dirOpen && (
+        <Surface kind="drawer" className="task-dir-surface" label="任务目录" onClose={() => setDirOpen(false)}>
+          <div className="modal-box task-dir-box">
+            <div className="modal-title">📂 任务目录（{tasks.length}）</div>
+            <TaskListPane tasks={tasks} selectedId={taskId} onSelect={selectTask} onRemove={removeTask} showTitle={false} />
+          </div>
+        </Surface>
+      )}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
   )
 }
 
-// ===== 左侧任务列表 =====
+// ===== 任务目录列表（空闲页内联 / 干活时抽屉复用；数据与删除确认由 AdHoc 统一持有） =====
 
-function TaskListPane({ selectedId, onSelect, showToast }) {
-  const confirmAction = useConfirm()
-  const [tasks, setTasks] = useState([])
-
-  const load = () => fetch('/api/ad-hoc-tasks').then(r => r.ok ? r.json() : []).then(rows => { if (Array.isArray(rows)) setTasks(rows) }).catch(() => {})
-  useEffect(() => {
-    load()
-    const t = setInterval(load, 5000)
-    return () => clearInterval(t)
-  }, [])
-
-  async function remove(task, e) {
-    e.stopPropagation()
-    if (!await confirmAction({ kind: 'popconfirm', title: '删除临时需求任务？', body: `删除任务「${task.name}」？任务记录、对话流水与专属知识库条目将清除，删除后无法恢复。`, confirmLabel: '删除任务' })) return
-    const res = await fetch(`/api/ad-hoc-tasks/${task.id}`, { method: 'DELETE' })
-    if (!res.ok) { const d = await res.json().catch(() => ({})); return showToast(d.error || '删除失败', 'error') }
-    showToast('已删除', 'success')
-    load()
-  }
-
+function TaskListPane({ tasks, selectedId, onSelect, onRemove, showTitle = true }) {
   return (
     <div className="card task-index">
-      <h2>任务（{tasks.length}）</h2>
+      {showTitle && <h2>任务（{tasks.length}）</h2>}
       {tasks.length === 0 && <div className="empty">还没有任务</div>}
       {tasks.map(t => {
         const ready = t.status === 'READY'
@@ -118,7 +141,7 @@ function TaskListPane({ selectedId, onSelect, showToast }) {
           <div key={t.id} onClick={() => onSelect(t.id)} className={'task-row' + (selectedId === t.id ? ' selected' : '')}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button className="task-row-name" aria-current={selectedId === t.id ? 'true' : undefined}>{t.name}</button>
-              <button className="task-remove" aria-label={`删除任务 ${t.name}`} onClick={e => remove(t, e)}><Icon name="trash" size={15}/></button>
+              <button className="task-remove" aria-label={`删除任务 ${t.name}`} onClick={e => onRemove(t, e)}><Icon name="trash" size={15}/></button>
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 3 }}>
               {t.blocked && <span style={{ color: 'var(--warn)', fontWeight: 700, marginRight: 6 }}>待你确认</span>}
@@ -928,7 +951,7 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
     : `吩咐临时小改，例如：某供应商把历史接口字段改了，帮我改一下…（${COMPOSER_HINT}）`
 
   return (
-    <div className="card" style={{ marginTop: 14, padding: '14px 20px' }}>
+    <div className="card adhoc-chat-card" style={{ marginTop: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 14, fontWeight: 700 }}>💬 对话框</span>
         {!wikiReady && <span className="hook-badge" style={{ color: 'var(--warn)', background: 'rgba(245,158,11,.12)', borderColor: 'rgba(245,158,11,.4)' }}>Wiki 未就绪 · 仍可对话</span>}
@@ -938,7 +961,7 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
             : `现在就能说，不用等流水线——流水线仍在「${TASK_STATUS_LABEL[taskStatus] || taskStatus || '推进中'}」，本轮不带 Wiki 入口，需要引用文档请直接给路径。与飞书私聊同一会话上下文，实例空闲立即回答，正忙时排队、忙完即答。`}
         </span>
       </div>
-      <div ref={bodyRef} data-chat-body style={{ maxHeight: 360, overflowY: 'auto', marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div ref={bodyRef} data-chat-body className="adhoc-chat-body">
         {msgs.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '12px 0', textAlign: 'center' }}>（还没有对话 — 例如："某供应商把历史某个接口的字段改了，帮我改一下"）</div>}
         {msgs.map(m => <MessageBubble key={m.id} m={m} tick={m.status === 'PENDING' ? tick : 0} />)}
       </div>
