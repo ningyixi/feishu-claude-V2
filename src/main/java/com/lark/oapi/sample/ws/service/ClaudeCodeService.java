@@ -102,6 +102,19 @@ public class ClaudeCodeService {
         }
     }
 
+    /** 配置模型比对（null/空串归一）：必须用 getConfiguredModel()，不能用展示用 getModel()（空模型会回落 detectedModel） */
+    static boolean sameModelConfig(TerminalSession session, String model) {
+        return nullSafeEquals(session.getConfiguredModel(), model == null ? "" : model);
+    }
+
+    /** 已存活会话是否需要因配置变更重建（dir/model/sandbox 任一变化）；dir/model 入参 null 归一为空串 */
+    static boolean needsRebuild(TerminalSession session, String workingDir, String model, int sandboxLevel) {
+        String dir = workingDir == null ? "" : workingDir;
+        return !nullSafeEquals(session.getWorkingDir(), dir)
+                || !sameModelConfig(session, model)
+                || session.getSandboxLevel() != sandboxLevel;
+    }
+
     /**
      * 获取或创建终端会话。
      * 如果会话已存在且进程存活且配置未变，直接复用；否则创建新的。
@@ -115,14 +128,12 @@ public class ClaudeCodeService {
         TerminalSession session = sessions.get(instanceId);
         if (session != null && session.isAlive()) {
             // 检测配置是否变更（工作目录、模型或沙箱档位）
-            boolean configChanged = !nullSafeEquals(session.getWorkingDir(), workingDir)
-                    || !nullSafeEquals(session.getModel(), model)
-                    || session.getSandboxLevel() != sandboxLevel;
+            boolean configChanged = needsRebuild(session, workingDir, model, sandboxLevel);
             if (!configChanged) {
                 return session;
             }
             log.info("[ClaudeCode] 配置变更，重建终端: instanceId={}, dir: {} -> {}, model: {} -> {}, 沙箱: {} -> {}",
-                    instanceId, session.getWorkingDir(), workingDir, session.getModel(), model,
+                    instanceId, session.getWorkingDir(), workingDir, session.getConfiguredModel(), model,
                     SandboxPolicy.label(session.getSandboxLevel()), SandboxPolicy.label(sandboxLevel));
             session.destroy();
         }
@@ -263,7 +274,7 @@ public class ClaudeCodeService {
                 .orElse(SandboxPolicy.LEVEL_FULL);
         TerminalSession s = lanes.get(lane);
         if (s != null && s.isAlive() && nullSafeEquals(s.getWorkingDir(), workingDir == null ? "" : workingDir)
-                && nullSafeEquals(s.getModel(), model == null ? "" : model)
+                && sameModelConfig(s, model)
                 && s.getSandboxLevel() == sandboxLevel && s.getExtraDirs().equals(extraDirs) && s.getExtraEnv().equals(env)) {
             laneOwner.put(lane, instanceId);   // 复用路径同样登记归属（实例可能中途换绑）
             return s;

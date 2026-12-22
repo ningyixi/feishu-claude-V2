@@ -358,7 +358,7 @@ public class SkillHookService {
         String dir = hook.getSkillDir();
 
         TerminalSession s = sessions.get(hook.getId());
-        if (s != null && s.isAlive() && dir.equals(s.getWorkingDir()) && model.equals(nullToEmpty(s.getModel()))) {
+        if (s != null && s.isAlive() && dir.equals(s.getWorkingDir()) && ClaudeCodeService.sameModelConfig(s, model)) {
             return s;
         }
         if (s != null) {

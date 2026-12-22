@@ -45,6 +45,25 @@ public class TerminalSession {
     private static final long WATCHDOG_PERIOD_MS = 10_000L;
     /** future.get 相对硬上限的额外宽限，确保看门狗先触发 */
     private static final long FUTURE_GRACE_MS = 60_000L;
+    /** 全新启动后的存活确认窗口：覆盖可执行文件缺失/包装脚本失效等“启动即死” */
+    private static final long SPAWN_LIVENESS_MS = 300L;
+    /** --resume 启动后的存活确认窗口：会话不存在/损坏时 CLI 会立刻退出 */
+    private static final long RESUME_LIVENESS_MS = 1500L;
+    /**
+     * 全新启动即退的重试预算：默认 5 次、指数退避（0.5s/1s/2s/4s ≈ 7.5s），
+     * 覆盖 Claude CLI 自更新替换可执行文件的短暂窗口；可用系统属性 terminal.spawnMaxAttempts / terminal.spawnRetryBaseMs 调整。
+     */
+    private static final int DEFAULT_SPAWN_MAX_ATTEMPTS = 5;
+    private static final long DEFAULT_SPAWN_RETRY_BASE_MS = 500L;
+    private static final long SPAWN_RETRY_MAX_DELAY_MS = 8_000L;
+
+    private static int spawnMaxAttempts() {
+        return Math.max(1, Integer.getInteger("terminal.spawnMaxAttempts", DEFAULT_SPAWN_MAX_ATTEMPTS));
+    }
+
+    private static long spawnRetryBaseMs() {
+        return Math.max(0L, Long.getLong("terminal.spawnRetryBaseMs", DEFAULT_SPAWN_RETRY_BASE_MS));
+    }
 
     private final String sessionKey;   // 会话标识（用于日志）
     private final String workingDir;
@@ -70,7 +89,11 @@ public class TerminalSession {
     private volatile boolean initSeen;
     private volatile String detectedModel;
     private volatile boolean alive;
+    /** 进程代际：每次 attach 新进程递增；旧 reader 线程只允许操作自己代际的状态/轮次 */
+    private volatile long generation;
     private volatile long lastEventTime;
+    /** 最近一次启动失败原因（含 stderr 摘要），供上层错误提示复用 */
+    private volatile String lastStartFailure = "";
 
     private Thread readerThread;
 
@@ -145,18 +168,173 @@ public class TerminalSession {
         if (alive && process != null && process.isAlive()) {
             return;
         }
+        alive = false;
+        generation++;   // 旧进程 reader 立即失效（start 可能阻塞在存活确认/重试期间，旧 reader 不得回写状态）
+        lastStartFailure = "";
+        initSeen = false;
+        detectedModel = null;
 
         // 曾经拿到过 session_id（说明是重启而非首次启动）→ 尝试接回上下文，避免崩溃一次就"失忆"
-        resumingFrom = RESUME_ON_RESTART && claudeSessionId != null && !claudeSessionId.isBlank() ? claudeSessionId : null;
-        initSeen = false;
+        boolean resuming = RESUME_ON_RESTART && claudeSessionId != null && !claudeSessionId.isBlank();
+        resumingFrom = resuming ? claudeSessionId : null;
+
+        if (resuming) {
+            try {
+                SpawnResult r = spawn(resumingFrom, RESUME_LIVENESS_MS);
+                if (r.process != null) {
+                    attach(r.process);
+                    return;
+                }
+                log.warn("[Terminal] --resume {} 启动即退出（{}），改为全新会话",
+                        resumingFrom, describeStartFailure(r.exitCode, r.stderr));
+            } catch (InterruptedIOException ie) {
+                throw ie;
+            } catch (IOException e) {
+                log.warn("[Terminal] --resume {} 启动失败（{}），改为全新会话", resumingFrom, e.getMessage());
+            }
+            claudeSessionId = null;
+            resumingFrom = null;
+        }
+
+        // 全新启动同样做存活确认 + 有限指数退避重试：CLI 自更新替换可执行文件时的新进程会“启动即死”
+        String lastFailure = "";
+        int maxAttempts = spawnMaxAttempts();
+        long retryDelay = spawnRetryBaseMs();
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                SpawnResult r = spawn(null, SPAWN_LIVENESS_MS);
+                if (r.process != null) {
+                    attach(r.process);
+                    return;
+                }
+                lastFailure = describeStartFailure(r.exitCode, r.stderr);
+                log.warn("[Terminal] 进程启动即退出（第 {}/{} 次尝试）：{}", attempt, maxAttempts, lastFailure);
+            } catch (InterruptedIOException ie) {
+                throw ie;
+            } catch (IOException e) {
+                lastFailure = "启动 claude 进程失败: " + e.getMessage();
+                log.warn("[Terminal] 进程启动失败（第 {}/{} 次尝试）：{}", attempt, maxAttempts, e.getMessage());
+            }
+            lastStartFailure = lastFailure;
+            if (attempt < maxAttempts) {
+                sleepQuietly(retryDelay);
+                retryDelay = Math.min(retryDelay <= 0 ? 0 : retryDelay * 2, SPAWN_RETRY_MAX_DELAY_MS);
+            }
+        }
+        throw new IOException(lastFailure.isBlank() ? "Claude 终端进程启动失败" : lastFailure);
+    }
+
+    /** 最近一次启动失败原因（无失败时为空串） */
+    public String getLastStartFailure() { return lastStartFailure; }
+
+    private record SpawnResult(Process process, int exitCode, String stderr) {}
+
+    /** 按参数拉起一次进程并做短存活确认；启动即退返回 process=null + exit/stderr，存活返回 process */
+    private SpawnResult spawn(String resumeId, long livenessMs) throws IOException {
         List<String> command = buildCommand();
-        if (resumingFrom != null) {
+        if (resumeId != null) {
             command.add("--resume");
-            command.add(resumingFrom);
-            log.info("[Terminal] 重启并恢复会话上下文: --resume {}", resumingFrom);
+            command.add(resumeId);
+            log.info("[Terminal] 重启并恢复会话上下文: --resume {}", resumeId);
         }
         log.info("[Terminal] 启动常驻进程: {}", String.join(" ", command));
+        Process proc = launchProcess(command);
+        try {
+            if (waitForEarlyExit(proc, livenessMs)) {
+                return new SpawnResult(null, safeExitValue(proc), drainStderr(proc));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            killDescendants(proc);
+            proc.destroyForcibly();
+            throw new InterruptedIOException("终端启动被中断");
+        }
+        return new SpawnResult(proc, -1, "");
+    }
 
+    private static boolean waitForEarlyExit(Process proc, long livenessMs) throws InterruptedException {
+        if (proc.waitFor(livenessMs, TimeUnit.MILLISECONDS)) return true;
+        return !proc.isAlive();
+    }
+
+    private static int safeExitValue(Process proc) {
+        try { return proc.exitValue(); } catch (Exception e) { return -1; }
+    }
+
+    private static String drainStderr(Process proc) {
+        try {
+            InputStream err = proc.getErrorStream();
+            if (err == null) return "";
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            Thread t = new Thread(() -> {
+                try { err.transferTo(buf); } catch (Exception ignored) {}
+            }, "stderr-drain-" + proc.pid());
+            t.setDaemon(true);
+            t.start();
+            // 进程已退出应立即 EOF；若被孙进程继承句柄占住读端，最多等 200ms 后关流返回已读部分，避免启动路径卡死
+            t.join(200);
+            if (t.isAlive()) {
+                try { err.close(); } catch (Exception ignored) {}
+                t.join(50);
+            }
+            synchronized (buf) { return buf.toString(StandardCharsets.UTF_8).trim(); }
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String describeStartFailure(int exitCode, String stderr) {
+        String detail = excerpt(stderr, 200);
+        boolean missingBinary = detail.contains("not recognized")
+                || detail.contains("不是内部或外部命令")
+                || detail.contains("No such file")
+                || detail.contains("cannot find");
+        if (missingBinary) {
+            return "Claude CLI 暂时不可用（可能正在自动更新，exit=" + exitCode + "）"
+                    + (detail.isEmpty() ? "" : "：" + detail);
+        }
+        return "Claude 终端进程启动后立即退出（exit=" + exitCode + "）"
+                + (detail.isEmpty() ? "" : "：" + detail);
+    }
+
+    private static String excerpt(String s, int max) {
+        if (s == null) return "";
+        String one = s.strip().replaceAll("\\s+", " ");
+        return one.length() > max ? one.substring(0, max) + "…" : one;
+    }
+
+    private static void sleepQuietly(long ms) throws InterruptedIOException {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("终端启动被中断");
+        }
+    }
+
+    /** 挂接存活进程的管道与读线程（调用前已通过存活确认；generation 递增使旧进程 reader 失效） */
+    private void attach(Process proc) {
+        long gen = generation + 1;
+        generation = gen;
+        process = proc;
+        writer = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
+        BufferedReader in = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+        reader = in;
+        lastEventTime = System.currentTimeMillis();
+
+        alive = true;   // 必须先于 reader 线程置位，否则 readerLoop 首次检查 alive 可能直接退出
+        // 长驻管道读必须平台线程（BlockingIoThreads/12-01：JDK21 虚拟线程阻塞 Windows
+        // 子进程管道会永久钉死 FJP 载体，11 会话即耗尽调度器 → 机器人全网静默）
+        BlockingIoThreads.start("stderr-" + sessionKey, () -> readStderr(proc));
+        readerThread = BlockingIoThreads.start("reader-" + sessionKey, () -> readerLoop(proc, in, gen));
+
+        alive = true;
+        lastStartFailure = "";
+        log.info("[Terminal] 常驻进程已启动: key={}, pid={}", sessionKey, proc.pid());
+    }
+
+    /** 构造 ProcessBuilder 并启动进程（包级可见，供测试覆写注入假进程） */
+    Process launchProcess(List<String> command) throws IOException {
         ProcessBuilder pb = new ProcessBuilder(command);
         if (!workingDir.isBlank()) {
             File dir = new File(workingDir);
@@ -182,39 +360,17 @@ public class TerminalSession {
         injectClaudeEnv(pb);
 
         try {
-            process = pb.start();
+            return pb.start();
         } catch (IOException e) {
             log.error("[Terminal] 进程启动失败: command={}", command, e);
             throw e;
         }
-        if (resumingFrom != null) {
-            // --resume 指向的会话不存在/损坏时 CLI 会立刻退出：等一小会儿确认，失败就改起全新会话，不把错误甩给本轮消息
-            try { process.waitFor(1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            if (!process.isAlive()) {
-                log.warn("[Terminal] --resume {} 启动即退出（exit={}），改为全新会话", resumingFrom, process.exitValue());
-                claudeSessionId = null;
-                resumingFrom = null;
-                start();
-                return;
-            }
-        }
-        writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
-        reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
-        lastEventTime = System.currentTimeMillis();
-
-        alive = true;   // 必须先于 reader 线程置位，否则 readerLoop 首次检查 alive 可能直接退出
-        // 长驻管道读必须平台线程（BlockingIoThreads/12-01：JDK21 虚拟线程阻塞 Windows
-        // 子进程管道会永久钉死 FJP 载体，11 会话即耗尽调度器 → 机器人全网静默）
-        BlockingIoThreads.start("stderr-" + sessionKey, this::readStderr);
-        readerThread = BlockingIoThreads.start("reader-" + sessionKey, this::readerLoop);
-
-        alive = true;
-        log.info("[Terminal] 常驻进程已启动: key={}, pid={}", sessionKey, process.pid());
     }
 
     /** 销毁进程，释放资源。若有活跃轮次则以中止收尾。 */
     public synchronized void destroy() {
         alive = false;
+        generation++;   // 使旧 reader 线程失效，避免其 finally 回写会话状态
         Turn t = currentTurn;
         if (t != null && !t.future.isDone()) {
             t.listener.onTurnError("会话已销毁", true);
@@ -252,7 +408,7 @@ public class TerminalSession {
         if (text == null || text.isBlank()) return false;
         synchronized (stdinLock) {
             Turn t = currentTurn;
-            if (!isAlive() || t == null || t.future.isDone()) return false;
+            if (!isAlive() || t == null || t.future.isDone() || t.generation != generation) return false;
             try {
                 JsonObject msg = new JsonObject();
                 msg.addProperty("type", "user");
@@ -310,7 +466,11 @@ public class TerminalSession {
         if (id != null && !id.isBlank() && claudeSessionId == null) claudeSessionId = id;
     }
     public String getWorkingDir() { return workingDir; }
+    /** 展示用生效模型：配置为空时回落 CLI init 上报的 detectedModel */
     public String getModel() { return model != null && !model.isBlank() ? model : detectedModel; }
+
+    /** 配置模型（构造参数，null→""）：会话复用/重建比对必须用本方法，不能用 getModel()（空模型会回落 detectedModel） */
+    public String getConfiguredModel() { return model != null ? model : ""; }
 
     // ===== 活动状态（供实例状态服务读取，全部 volatile 无锁） =====
 
@@ -399,60 +559,61 @@ public class TerminalSession {
                 }
             }
 
-            // turn 装配 + stdin 写入 与 steer() 的检查+写入 用同一把锁互斥，保证消息顺序
-            final Turn turn = new Turn(listener);
-            synchronized (stdinLock) {
-            currentTurn = turn;
-            activityPhase = ActivityPhase.THINKING;
-            currentToolName = null;
-            listener.onTurnStart();
-
-            // 写入 stdin（NDJSON user 消息；有图片时 content 为块数组）
+            // 组装 NDJSON user 消息（有图片时 content 为块数组）
+            final String json;
             try {
-                JsonObject msg = new JsonObject();
-                msg.addProperty("type", "user");
-                msg.addProperty("session_id", "");
-                JsonObject messageObj = new JsonObject();
-                messageObj.addProperty("role", "user");
-                if (images == null || images.isEmpty()) {
-                    messageObj.addProperty("content", message);
-                } else {
-                    JsonArray content = new JsonArray();
-                    if (message != null && !message.isBlank()) {
-                        JsonObject textBlock = new JsonObject();
-                        textBlock.addProperty("type", "text");
-                        textBlock.addProperty("text", message);
-                        content.add(textBlock);
-                    }
-                    for (ImageAttachment img : images) {
-                        JsonObject imageBlock = new JsonObject();
-                        imageBlock.addProperty("type", "image");
-                        JsonObject source = new JsonObject();
-                        source.addProperty("type", "base64");
-                        source.addProperty("media_type", img.mediaType);
-                        source.addProperty("data", img.base64Data);
-                        imageBlock.add("source", source);
-                        content.add(imageBlock);
-                    }
-                    messageObj.add("content", content);
-                }
-                msg.add("message", messageObj);
-                msg.add("parent_tool_use_id", JsonNull.INSTANCE);
-
-                String json = msg.toString();
-                log.info("[Terminal] >> {} ({}字, 图片{}张)",
-                        json.substring(0, Math.min(200, json.length())), message != null ? message.length() : 0,
-                        images != null ? images.size() : 0);
-                writer.write(json);
-                writer.newLine();
-                writer.flush();
+                json = buildUserMessageJson(message, images);
             } catch (Exception e) {
-                log.error("[Terminal] 写入 stdin 失败", e);
-                currentTurn = null;
-                listener.onTurnError("发送失败: " + e.getMessage(), false);
-                return "❌ 发送失败: " + e.getMessage();
+                log.error("[Terminal] 组装消息失败", e);
+                String reply = "❌ 发送失败: " + e.getMessage();
+                listener.onTurnError(reply, false);
+                return reply;
             }
-            }   // end synchronized (stdinLock)
+            log.info("[Terminal] >> {} ({}字, 图片{}张)",
+                    json.substring(0, Math.min(200, json.length())), message != null ? message.length() : 0,
+                    images != null ? images.size() : 0);
+
+            final Turn turn = new Turn(listener);
+            turn.generation = generation;
+
+            // turn 装配 + stdin 写入 与 steer() 的检查+写入 用同一把锁互斥，保证消息顺序
+            Exception writeFailure = attemptWrite(turn, json, true);
+            if (writeFailure instanceof IOException) {
+                // 进程恰在写前退出（如 CLI 自更新/外部强杀）：重启终端并重试写入一次，本轮消息不丢
+                log.warn("[Terminal] 写入 stdin 失败（{}），重启终端后重试一次: key={}",
+                        writeFailure.getMessage(), sessionKey);
+                currentTurn = null;
+                activityPhase = ActivityPhase.IDLE;
+                currentToolName = null;
+                restartProcess();
+                if (isAlive()) {
+                    synchronized (turn) { turn.generation = generation; }
+                    log.info("[Terminal] 终端已重启，重发本轮消息: key={}", sessionKey);
+                    writeFailure = attemptWrite(turn, json, false);   // onTurnStart 只在首轮触发一次
+                    if (writeFailure != null) {
+                        log.error("[Terminal] 重试写入 stdin 失败", writeFailure);
+                    }
+                }
+            }
+            if (writeFailure != null) {
+                currentTurn = null;
+                activityPhase = ActivityPhase.IDLE;
+                currentToolName = null;
+                lastTurnEndTime = System.currentTimeMillis();
+                String reply;
+                if (writeFailure instanceof IOException) {
+                    if (!isAlive() && lastStartFailure != null && !lastStartFailure.isBlank()) {
+                        reply = "❌ 终端重启失败：" + lastStartFailure;
+                    } else {
+                        reply = "❌ 终端进程已断开，请重试";
+                    }
+                } else {
+                    log.error("[Terminal] 写入 stdin 失败", writeFailure);
+                    reply = "❌ 发送失败: " + writeFailure.getMessage();
+                }
+                listener.onTurnError(reply, false);
+                return reply;
+            }
 
             // 看门狗：仅兜底进程卡死/失控，不参与正常完成判定
             ScheduledFuture<?> wd = watchdog.scheduleAtFixedRate(
@@ -482,6 +643,69 @@ public class TerminalSession {
         } finally {
             turnLock.unlock();
         }
+    }
+
+    /** 组装 stream-json user NDJSON 行（有图片时 content 为块数组） */
+    private static String buildUserMessageJson(String message, List<ImageAttachment> images) {
+        JsonObject msg = new JsonObject();
+        msg.addProperty("type", "user");
+        msg.addProperty("session_id", "");
+        JsonObject messageObj = new JsonObject();
+        messageObj.addProperty("role", "user");
+        if (images == null || images.isEmpty()) {
+            messageObj.addProperty("content", message);
+        } else {
+            JsonArray content = new JsonArray();
+            if (message != null && !message.isBlank()) {
+                JsonObject textBlock = new JsonObject();
+                textBlock.addProperty("type", "text");
+                textBlock.addProperty("text", message);
+                content.add(textBlock);
+            }
+            for (ImageAttachment img : images) {
+                JsonObject imageBlock = new JsonObject();
+                imageBlock.addProperty("type", "image");
+                JsonObject source = new JsonObject();
+                source.addProperty("type", "base64");
+                source.addProperty("media_type", img.mediaType);
+                source.addProperty("data", img.base64Data);
+                imageBlock.add("source", source);
+                content.add(imageBlock);
+            }
+            messageObj.add("content", content);
+        }
+        msg.add("message", messageObj);
+        msg.add("parent_tool_use_id", JsonNull.INSTANCE);
+        return msg.toString();
+    }
+
+    /**
+     * 在 stdinLock + turn.writePending 保护下写入一轮消息。
+     * writePending 让 reader 线程在进程恰好死亡时等待写入结果：写成功才允许它收尾本轮；
+     * 写失败则作废本轮（turn.generation=-1），避免旧 reader 把重试中的新进程轮次提前终结。
+     */
+    private Exception attemptWrite(Turn turn, String json, boolean notifyStart) {
+        synchronized (turn) { turn.writePending = true; }
+        Exception failure = null;
+        synchronized (stdinLock) {
+            currentTurn = turn;
+            activityPhase = ActivityPhase.THINKING;
+            currentToolName = null;
+            try {
+                if (notifyStart) turn.listener.onTurnStart();
+                writer.write(json);
+                writer.newLine();
+                writer.flush();
+            } catch (Exception e) {
+                failure = e;
+            }
+            synchronized (turn) {
+                if (failure != null) turn.generation = -1;
+                turn.writePending = false;
+                turn.notifyAll();
+            }
+        }
+        return failure;
     }
 
     // ===== 内部：构建启动命令 =====
@@ -525,7 +749,7 @@ public class TerminalSession {
         }
     }
 
-    private List<String> buildCommand() {
+    List<String> buildCommand() {
         List<String> cmd = new ArrayList<>();
         String os = System.getProperty("os.name", "").toLowerCase();
         String resolved = resolveCommand("claude");
@@ -588,12 +812,14 @@ public class TerminalSession {
         } catch (Exception ignored) {}
     }
 
-    private void readerLoop() {
+    private void readerLoop(Process proc, BufferedReader in, long gen) {
         try {
             String line;
             // 阻塞 readLine 跑在每会话独占的平台守护线程上（12-01 起，见 BlockingIoThreads；
             // "独占读流、不用 commonPool"的本意不变——变的只是线程载体模型）
-            while (alive && process != null && process.isAlive() && (line = reader.readLine()) != null) {
+            while (alive && generation == gen && process == proc && proc.isAlive() && (line = in.readLine()) != null) {
+                // readLine 返回后再核对代际：旧进程退出前的最后一行不得投递给新进程的轮次
+                if (generation != gen || !alive) break;
                 line = line.trim();
                 if (line.isEmpty()) continue;
 
@@ -610,7 +836,7 @@ public class TerminalSession {
                 }
 
                 try {
-                    processEvent(JsonParser.parseString(line).getAsJsonObject());
+                    processEvent(JsonParser.parseString(line).getAsJsonObject(), gen);
                 } catch (Exception e) {
                     log.debug("[Terminal] [非JSON] {}", line.substring(0, Math.min(200, line.length())));
                 }
@@ -618,30 +844,53 @@ public class TerminalSession {
         } catch (IOException e) {
             log.info("[Terminal] reader 读取结束: {}", e.getMessage());
         } finally {
-            alive = false;
-            if (resumingFrom != null && !initSeen) {
-                log.warn("[Terminal] --resume {} 失败（进程在 init 前退出），下次启动改为全新会话", resumingFrom);
-                claudeSessionId = null;
+            // 只有"当前代际"的 reader 线程才能改写会话状态：旧进程 reader 晚退出时不得清掉新进程的 alive/currentTurn
+            boolean current;
+            synchronized (this) {
+                current = (gen == generation);
+                if (current) {
+                    alive = false;
+                    if (resumingFrom != null && !initSeen) {
+                        log.warn("[Terminal] --resume {} 失败（进程在 init 前退出），下次启动改为全新会话", resumingFrom);
+                        claudeSessionId = null;
+                    }
+                }
             }
-            // 进程退出：未完成轮次以错误收尾（不阻塞 future）
-            Turn t = currentTurn;
-            if (t != null && !t.future.isDone()) {
-                String partial = t.answerText.toString();
-                log.info("[Terminal] 进程退出，收尾未完成轮次 ({}字)", partial.length());
-                t.listener.onTurnError("终端进程意外退出", false);
-                t.future.complete(errorResult(t, partial.isBlank() ? "⚠️ 终端进程意外退出" : partial, false));
+            if (current) {
+                // 进程退出：未完成轮次以错误收尾（不阻塞 future）；若该轮次正在写 stdin/等待写入结论，先等写入结果
+                Turn t = currentTurn;
+                if (t != null) {
+                    boolean complete = false;
+                    synchronized (t) {
+                        while (t.writePending) {
+                            try { t.wait(200); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                        }
+                        if (!t.future.isDone() && t.generation == gen) complete = true;
+                    }
+                    if (complete) {
+                        String partial = t.answerText.toString();
+                        log.info("[Terminal] 进程退出，收尾未完成轮次 ({}字)", partial.length());
+                        t.listener.onTurnError("终端进程意外退出", false);
+                        t.future.complete(errorResult(t, partial.isBlank() ? "⚠️ 终端进程意外退出" : partial, false));
+                    }
+                }
             }
             log.info("[Terminal] reader 线程退出: key={}", sessionKey);
         }
     }
 
     private void processEvent(JsonObject event) {
+        processEvent(event, generation);
+    }
+
+    private void processEvent(JsonObject event, long gen) {
+        if (gen != generation) return;
         String type = event.has("type") ? event.get("type").getAsString() : "";
         String subtype = event.has("subtype") ? event.get("subtype").getAsString() : "";
         boolean isSubAgent = event.has("parent_tool_use_id") && !event.get("parent_tool_use_id").isJsonNull();
 
         switch (type) {
-            case "system" -> handleSystem(event, subtype);
+            case "system" -> handleSystem(event, subtype, gen);
             case "stream_event" -> { if (!isSubAgent) handleStreamEvent(event); }
             case "assistant" -> { if (!isSubAgent) handleAssistant(event); }
             case "user" -> handleUser(event);   // tool_result 反馈（含子 Agent 的，用 tool_use_id 匹配）
@@ -651,7 +900,8 @@ public class TerminalSession {
         }
     }
 
-    private void handleSystem(JsonObject event, String subtype) {
+    private void handleSystem(JsonObject event, String subtype, long gen) {
+        if (gen != generation) return;
         switch (subtype) {
             case "init" -> {
                 initSeen = true;
@@ -672,7 +922,7 @@ public class TerminalSession {
     /** stream_event 携带原始 Anthropic 流事件；只取主 Agent 的 text_delta / thinking_delta。 */
     private void handleStreamEvent(JsonObject event) {
         Turn turn = currentTurn;
-        if (turn == null || !event.has("event")) return;
+        if (turn == null || !event.has("event") || turn.generation != generation) return;
         JsonObject inner = event.getAsJsonObject("event");
         String innerType = inner.has("type") ? inner.get("type").getAsString() : "";
         if (!"content_block_delta".equals(innerType) || !inner.has("delta")) return;
@@ -702,7 +952,7 @@ public class TerminalSession {
     /** assistant 完整块 — 只用于提取主 Agent 的 tool_use 步骤（文本增量已由 stream_event 处理）。 */
     private void handleAssistant(JsonObject event) {
         Turn turn = currentTurn;
-        if (turn == null || !event.has("message")) return;
+        if (turn == null || !event.has("message") || turn.generation != generation) return;
         JsonObject msg = event.getAsJsonObject("message");
         if (!msg.has("content")) return;
         for (JsonElement item : msg.getAsJsonArray("content")) {
@@ -730,7 +980,7 @@ public class TerminalSession {
     /** user 事件的 tool_result — 按 tool_use_id 匹配步骤并标记完成/失败。 */
     private void handleUser(JsonObject event) {
         Turn turn = currentTurn;
-        if (turn == null || !event.has("message")) return;
+        if (turn == null || !event.has("message") || turn.generation != generation) return;
         JsonObject msg = event.getAsJsonObject("message");
         if (!msg.has("content") || !msg.get("content").isJsonArray()) return;
         for (JsonElement item : msg.getAsJsonArray("content")) {
@@ -761,7 +1011,7 @@ public class TerminalSession {
     /** result 事件 = 本轮终局（确定性完成信号，零等待）。每轮恰好一个。 */
     private void handleResult(JsonObject event) {
         Turn turn = currentTurn;
-        if (turn == null || turn.future.isDone()) {
+        if (turn == null || turn.future.isDone() || turn.generation != generation) {
             log.warn("[Terminal] 收到 result 但无活跃轮次（或已完成），忽略");
             return;
         }
@@ -843,7 +1093,10 @@ public class TerminalSession {
     private synchronized void restartProcess() {
         log.info("[Terminal] 重启进程: key={}", sessionKey);
         alive = false;
+        generation++;   // 旧进程 reader 立即失效
         closeQuietly(writer);
+        // 不能从其他线程 close BufferedReader：reader 线程阻塞在 readLine 时持有内部锁，close 会死等；
+        // destroyForcibly 关闭子进程管道后 readLine 自然 EOF/IOException 退出
         if (process != null) {
             killDescendants(process);
             process.destroyForcibly();
@@ -914,10 +1167,10 @@ public class TerminalSession {
         return null;
     }
 
-    private void readStderr() {
-        if (process == null) return;
+    private void readStderr(Process proc) {
+        if (proc == null) return;
         try (BufferedReader errReader = new BufferedReader(
-                new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+                new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = errReader.readLine()) != null) {
                 log.info("[Terminal] stderr: {}", line);
@@ -942,6 +1195,10 @@ public class TerminalSession {
         final long startTime = System.currentTimeMillis();
         volatile long thinkingStartMs;
         volatile long thinkingEndMs;
+        /** 产生该轮次的进程代际；跨重启重试时更新为重启后的代际 */
+        volatile long generation;
+        /** 首次写入 stdin 期间为 true：进程恰好死亡时 reader 线程等待写入结论，避免抢先把待重试的轮次判死 */
+        boolean writePending;
 
         Turn(TurnListener listener) {
             this.listener = listener;
