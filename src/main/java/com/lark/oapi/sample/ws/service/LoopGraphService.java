@@ -22,9 +22,9 @@ import java.util.Set;
 /**
  * Loop 白板数据（12-22-loop-topology）：只读派生「实例 · 知识库 · Skill」关系图。
  * <p>
- * 不建新表、不落库——节点与边全部实时来自既有表：
+ * 不建新表、不落库——节点与边全部实时来自既有表（流向：知识库 → 实例 → Skill）：
  * <ul>
- *   <li>实例 → 知识库：{@code bot_instance.wiki_codes} 绑定、供应商工作台任务（supplier_job）、
+ *   <li>知识库 → 实例：{@code bot_instance.wiki_codes} 绑定、供应商工作台任务（supplier_job）、
  *       临时需求任务（ad_hoc_task）、Wiki 最新版本编译者（builderInstanceId）；同一对节点合并成一条边。</li>
  *   <li>实例 → Skill：{@code skill_hook.maintainerInstanceId}（维护）与 {@code instanceIds}（监控），
  *       按规范化 skillDir 聚合成一个 Skill 节点。</li>
@@ -180,25 +180,25 @@ public class LoopGraphService {
         Map<String, EdgeBuilder> kbEdges = new LinkedHashMap<>();
         Map<String, EdgeBuilder> skillEdges = new LinkedHashMap<>();
 
-        // 实例 → 知识库：绑定
+        // 知识库 → 实例：绑定
         for (BotInstance bi : instanceList) {
             for (String code : KbCatalogService.splitCodes(bi.getWikiCodes())) {
                 addKbRelation(kbEdges, instanceById, kbByCode, bi.getId(), code, "bind");
             }
         }
-        // 实例 → 知识库：供应商工作台任务
+        // 知识库 → 实例：供应商工作台任务
         for (SupplierJob j : jobList) {
             if (j.getInstanceId() == null) continue;
             String code = blank(j.getSupplierCode()) ? "job-" + j.getId() : j.getSupplierCode().trim();
             addKbRelation(kbEdges, instanceById, kbByCode, j.getInstanceId(), code, "job");
         }
-        // 实例 → 知识库：临时需求任务
+        // 知识库 → 实例：临时需求任务
         for (AdHocTask t : taskList) {
             if (t.getInstanceId() == null) continue;
             String code = blank(t.getKbCode()) ? "adhoc-" + t.getId() : t.getKbCode().trim();
             addKbRelation(kbEdges, instanceById, kbByCode, t.getInstanceId(), code, "adhoc");
         }
-        // 实例 → 知识库：编译 Wiki（最新版本 builderInstanceId）
+        // 知识库 → 实例：编译 Wiki（最新版本 builderInstanceId）
         for (Map<String, Object> cat : sortedCats) {
             Long builder = asLong(cat.get("builderInstanceId"));
             if (builder == null) continue;
@@ -245,7 +245,7 @@ public class LoopGraphService {
                                       String relation) {
         if (instanceId == null || kbCode == null || !instanceById.containsKey(instanceId) || !kbByCode.containsKey(kbCode)) return;
         String key = "ik:" + instanceId + ":" + kbCode;
-        edges.computeIfAbsent(key, k -> new EdgeBuilder(key, "kb", "instance:" + instanceId, "kb:" + kbCode))
+        edges.computeIfAbsent(key, k -> new EdgeBuilder(key, "kb", "kb:" + kbCode, "instance:" + instanceId))
                 .addRelation(relation);
     }
 

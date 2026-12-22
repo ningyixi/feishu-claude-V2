@@ -20,8 +20,8 @@ const graph = {
     { id: SKILL, type: 'skill', label: 'create-supplier', sub: '2 个实例维护 · 2 个 Hook', meta: { skillDir: 'D:/skills/create-supplier', maintainers: [1, 2], monitored: [1, 2], hooks: [{ id: 1, name: 'hookA', enabled: true }], enabled: true } },
   ],
   edges: [
-    { id: 'ik:1:K1', source: 'instance:1', target: 'kb:K1', kind: 'kb', label: '绑定知识库 · 供应商任务', relations: ['绑定知识库', '供应商任务'] },
-    { id: 'ik:2:K2', source: 'instance:2', target: 'kb:K2', kind: 'kb', label: '临时需求', relations: ['临时需求'] },
+    { id: 'ik:1:K1', source: 'kb:K1', target: 'instance:1', kind: 'kb', label: '绑定知识库 · 供应商任务', relations: ['绑定知识库', '供应商任务'] },
+    { id: 'ik:2:K2', source: 'kb:K2', target: 'instance:2', kind: 'kb', label: '临时需求', relations: ['临时需求'] },
     { id: `is:1:${SKILL}`, source: 'instance:1', target: SKILL, kind: 'skill', label: '维护 · 监控', relations: ['维护', '监控'], hooks: ['hookA'], enabled: true },
     { id: `is:2:${SKILL}`, source: 'instance:2', target: SKILL, kind: 'skill', label: '维护 · 监控', relations: ['维护', '监控'], hooks: ['hookA'], enabled: true },
   ],
@@ -97,8 +97,11 @@ test('白板渲染：Loop 导航、长方形节点、源→目的流动连线与
   }
   const kbEdge = geo.find(g => g.kind === 'kb')
   const skillEdge = geo.find(g => g.kind === 'skill')
-  expect(kbEdge.s.x).toBeLessThan(kbEdge.t.x + 1)   // 实例在左、知识库在右：源→目的从左向右
-  expect(skillEdge.s.x).toBeGreaterThan(skillEdge.t.x) // 实例在右、Skill 在左：源→目的从右向左（流向左）
+  expect(kbEdge.s.x).toBeLessThan(kbEdge.t.x)   // 知识库在左、实例居中：知识库 → 实例（自左向右）
+  expect(skillEdge.s.x).toBeLessThan(skillEdge.t.x) // 实例居中、Skill 在右：实例 → Skill（自左向右）
+  const dirs = await edges.evaluateAll(els => els.map(e => [e.dataset.kind, e.dataset.source.split(':')[0], e.dataset.target.split(':')[0]]))
+  expect(dirs.filter(d => d[0] === 'kb').every(d => d[1] === 'kb' && d[2] === 'instance'), '知识库边方向应为 知识库 → 实例').toBeTruthy()
+  expect(dirs.filter(d => d[0] === 'skill').every(d => d[1] === 'instance' && d[2] === 'skill'), 'Skill 边方向应为 实例 → Skill').toBeTruthy()
 })
 
 test('节点选中：详情列出关联并切换、关联网高亮、跳转链接与空白取消', async ({ page }) => {
@@ -116,8 +119,9 @@ test('节点选中：详情列出关联并切换、关联网高亮、跳转链�
   await expect(detail).toContainText('model-a')
   await expect(detail).toContainText('关联节点（2）')
   await expect(detail).toContainText('供应商K')
-  await expect(detail).toContainText('流向 · 绑定知识库 · 供应商任务')
+  await expect(detail).toContainText('来源 · 绑定知识库 · 供应商任务')   // 知识库 → 实例：知识库是来源
   await expect(detail).toContainText('create-supplier')
+  await expect(detail).toContainText('流向 · 维护 · 监控 · Skill')        // 实例 → Skill：实例流向 Skill
   await expect(page.locator('.loop-edge.is-hot')).toHaveCount(2)
   await expect(page.locator('.loop-node.is-dim')).toHaveCount(2)
 
@@ -125,12 +129,14 @@ test('节点选中：详情列出关联并切换、关联网高亮、跳转链�
   await detail.locator('.loop-related-btn', { hasText: '供应商K' }).click()
   await expect(detail).toContainText('供应商K')
   await expect(detail).toContainText('kbCode')
-  await expect(detail).toContainText('来源 · 绑定知识库 · 供应商任务')
+  await expect(detail).toContainText('流向 · 绑定知识库 · 供应商任务')   // 选中知识库：流向实例
   await expect(detail.locator('a.btn')).toHaveAttribute('href', '/kb-catalogs')
   await expect(detail.locator('a.btn')).toContainText('打开知识库列表')
   await expect(page.locator('.loop-edge.is-hot')).toHaveCount(1)
 
-  // 技能节点详情：维护/监控实例与 Hook（先适应画布确保节点都在视口内）
+  // 关闭详情卡后适应画布，再点最右侧技能节点（详情卡浮在画布右侧时会遮住 Skill 列）
+  await detail.getByRole('button', { name: '关闭节点详情' }).click()
+  await expect(detail).toHaveCount(0)
   await page.getByRole('button', { name: '适应画布' }).click()
   await page.locator(`[data-loop-node="${SKILL}"]`).click()
   await expect(detail).toContainText('D:/skills/create-supplier')

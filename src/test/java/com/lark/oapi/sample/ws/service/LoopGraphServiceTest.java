@@ -108,15 +108,17 @@ class LoopGraphServiceTest {
         assertEquals("kb:K1", find(nodes, "id", "kb:K1").get("id"));
         assertEquals("供应商 · 就绪 · 3 页", find(nodes, "id", "kb:K1").get("sub"));
 
-        var e1 = edge(edges, "instance:1", "kb:K1");
-        assertNotNull(e1, "绑定 + 供应商任务应合并为一条边");
+        var e1 = edge(edges, "kb:K1", "instance:1");
+        assertNotNull(e1, "绑定 + 供应商任务应合并为一条边（知识库 → 实例）");
         assertEquals("kb", e1.get("kind"));
+        assertEquals("kb:K1", e1.get("source"), "知识库边方向：知识库 → 实例");
+        assertEquals("instance:1", e1.get("target"));
         assertEquals("绑定知识库 · 供应商任务", e1.get("label"), "关系按优先级拼装");
         assertEquals(List.of("绑定知识库", "供应商任务"), e1.get("relations"));
 
-        assertEquals("编译 Wiki", edge(edges, "instance:2", "kb:K1").get("label"));
-        assertEquals("编译 Wiki", edge(edges, "instance:1", "kb:K2").get("label"));
-        assertEquals("临时需求", edge(edges, "instance:2", "kb:K2").get("label"));
+        assertEquals("编译 Wiki", edge(edges, "kb:K1", "instance:2").get("label"));
+        assertEquals("编译 Wiki", edge(edges, "kb:K2", "instance:1").get("label"));
+        assertEquals("临时需求", edge(edges, "kb:K2", "instance:2").get("label"));
         assertEquals(4, edges.size(), "缺失 KB（job-11 / adhoc-6）不得产生边");
         for (var e : edges) {
             assertNotNull(find(nodes, "id", String.valueOf(e.get("source"))), "边源必须是已存在节点");

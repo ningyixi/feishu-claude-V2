@@ -6,9 +6,9 @@ import './Loop.css'
 // ===== 常量 =====
 
 const TYPE_META = {
-  instance: { label: '实例', icon: 'instances', route: '/', page: '实例管理', hint: '实例 → 知识库（绑定 / 任务 / 编译）、实例 → Skill（维护 / 监控）' },
-  kb: { label: '知识库', icon: 'kb', route: '/kb-catalogs', page: '知识库列表', hint: 'LLM Wiki 知识库（供应商 / 临时需求 / 其他）' },
-  skill: { label: 'Skill', icon: 'hooks', route: '/hooks', page: 'Skill 维护', hint: '按 skillDir 聚合的 Skill 节点（维护 + 监控实例）' },
+  instance: { label: '实例', icon: 'instances', route: '/', page: '实例管理', hint: '知识库 → 实例（绑定 / 任务 / 编译）、实例 → Skill（维护 / 监控）' },
+  kb: { label: '知识库', icon: 'kb', route: '/kb-catalogs', page: '知识库列表', hint: 'LLM Wiki 知识库，指向绑定 / 任务 / 编译它的实例' },
+  skill: { label: 'Skill', icon: 'hooks', route: '/hooks', page: 'Skill 维护', hint: '按 skillDir 聚合的 Skill 节点（由维护 / 监控实例指向）' },
 }
 const TYPES = ['instance', 'kb', 'skill']
 const NODE_SIZE = {
@@ -37,7 +37,7 @@ function seeded(seed) {
 }
 
 /**
- * 「大散盘」自动布局：Skill 在左、实例居中两列、知识库在右两列，带确定性抖动；
+ * 「大散盘」自动布局：知识库在左两列、实例居中两列、Skill 在右（流向：知识库 → 实例 → Skill 自左向右），带确定性抖动；
  * 节点尺寸由 NODE_SIZE 固定，列距/行距留足空隙保证不重叠。用户可拖拽单个节点覆盖。
  */
 function computeLayout(nodes) {
@@ -58,9 +58,9 @@ function computeLayout(nodes) {
       }
     })
   }
-  place(groups.skill, { xs: [48], startY: 150, gapY: 122, jx: 12, jy: 10 })
-  place(groups.instance, { xs: [372, 672], startY: 84, gapY: 112, jx: 16, jy: 8 })
-  place(groups.kb, { xs: [1040, 1320], startY: 64, gapY: 102, jx: 16, jy: 8 })
+  place(groups.kb, { xs: [50, 330], startY: 64, gapY: 102, jx: 16, jy: 8 })
+  place(groups.instance, { xs: [650, 950], startY: 84, gapY: 112, jx: 16, jy: 8 })
+  place(groups.skill, { xs: [1350], startY: 150, gapY: 122, jx: 12, jy: 10 })
   return out
 }
 
@@ -535,7 +535,7 @@ export default function Loop() {
               )
             })}
             <span className="loop-legend-sep" aria-hidden="true" />
-            <span className="loop-legend-flow"><span className="loop-legend-line kb" />实例 → 知识库</span>
+            <span className="loop-legend-flow"><span className="loop-legend-line kb" />知识库 → 实例</span>
             <span className="loop-legend-flow"><span className="loop-legend-line skill" />实例 → Skill</span>
           </div>
         )}
