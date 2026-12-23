@@ -724,9 +724,18 @@ function CodegenPrepCard({ job, reload, showToast }) {
   const [prompt, setPrompt] = useState(null)   // 生成结果文本
   const [checks, setChecks] = useState(null)   // R3 自检结果
   const [busy, setBusy] = useState(false)
+  const [generating, setGenerating] = useState(false)   // 生成提示词同步接口可能耗时 1–5 分钟，单独态用于按钮文案/反馈区
+  const [elapsed, setElapsed] = useState(0)             // 生成已用时（秒）
+  const genInFlightRef = useRef(false)                  // 同步防重：连点/状态尚未刷新的竞态也只发一次 POST
   const meetingDone = !!(job.meetingDocUrl || '').trim()
   const kvDone = parseConfigs().some(c => c.key && c.value)
   const ready = !!job.prepReady
+
+  useEffect(() => {
+    if (!generating) return
+    const timer = setInterval(() => setElapsed(s => s + 1), 1000)
+    return () => clearInterval(timer)
+  }, [generating])
 
   async function put(body) {
     setBusy(true)
@@ -740,12 +749,23 @@ function CodegenPrepCard({ job, reload, showToast }) {
     return true
   }
   async function genPrompt() {
+    if (genInFlightRef.current) return
+    genInFlightRef.current = true
     setBusy(true)
-    const res = await fetch(`/api/supplier-jobs/${job.id}/codegen-prompt/generate`, { method: 'POST' })
-    const d = await res.json().catch(() => ({}))
-    setBusy(false)
-    if (!res.ok) return showToast(d.error || '生成失败', 'error')
-    setPrompt(d.prompt)
+    setElapsed(0)
+    setGenerating(true)
+    try {
+      const res = await fetch(`/api/supplier-jobs/${job.id}/codegen-prompt/generate`, { method: 'POST' })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) return showToast(d.error || '生成失败', 'error')
+      setPrompt(d.prompt)
+    } catch {
+      showToast('生成失败：网络异常，请检查后端服务后重试', 'error')
+    } finally {
+      genInFlightRef.current = false
+      setBusy(false)
+      setGenerating(false)
+    }
   }
   async function copy() {
     try { await navigator.clipboard.writeText(prompt); showToast('提示词已复制 — 去飞书粘贴发给实例吧', 'success') }
@@ -829,15 +849,24 @@ function CodegenPrepCard({ job, reload, showToast }) {
 
       {/* 4) 生成提示词 */}
       <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
-        <button className="btn btn-primary" style={{ fontSize: 12.5, padding: '6px 16px' }} disabled={busy || !ready} onClick={genPrompt}>
-          📝 用公司 Skill 生成提示词
+        <button className="btn btn-primary" style={{ fontSize: 12.5, padding: '6px 16px' }} disabled={busy || !ready || generating} onClick={genPrompt}>
+          {generating ? '⏳ 正在生成提示词…' : '📝 用公司 Skill 生成提示词'}
         </button>
         {!ready && <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>请保存会议文档、配置、spec、提示词 Skill 和对接 Skill；生成时还会检查实测证据与 Trellis</span>}
       </div>
+      {generating && (
+        <div data-codegen-generating style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#3b82f6', background: 'rgba(59,130,246,.07)', border: '1px solid rgba(59,130,246,.25)', borderRadius: 6, padding: '6px 10px' }}>
+          <span className="spinner" style={{ width: 12, height: 12, flexShrink: 0 }} />
+          <span>正在调用实例生成提示词，通常需要 1–5 分钟（已用时 {elapsed} 秒），请勿重复点击</span>
+        </div>
+      )}
       {prompt && (
         <div style={{ marginTop: 10 }}>
           <div style={{ display: 'flex', gap: 8, marginBottom: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-dim)' }}>发给实例的提示词（可直接编辑后复制）</span>
+            <span data-codegen-prompt-length style={{ fontSize: 11, color: prompt.length > 20000 ? 'var(--error)' : 'var(--text-dim)' }}>
+              共 {prompt.length} 字（上限 20000）
+            </span>
             <div style={{ flex: 1 }} />
             <button className="btn" style={{ fontSize: 11, padding: '3px 12px' }} disabled={busy} onClick={runCheck}>🧪 自动检查要点</button>
             <button className="btn" style={{ fontSize: 11, padding: '3px 12px' }} onClick={() => setPrompt(null)}>收起</button>

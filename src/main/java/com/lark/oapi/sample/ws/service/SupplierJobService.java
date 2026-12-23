@@ -1042,19 +1042,77 @@ public class SupplierJobService {
         var pack = knowledgeService == null ? null : knowledge(job, "codegen");
         if (pack != null && !original.contains(pack.rendered())) throw new IllegalArgumentException("生成前材料发生变化，请重试");
         String context = original + SupplierTrellisContext.prepare(job, original);
+        String suffix = "\n\n## 工作台强制附带的原始上下文与任务\n" + context;
+        int budget = CODEGEN_PROMPT_MAX_CHARS - suffix.length();
+        if (budget <= 0) {
+            throw new IllegalArgumentException("工作台强制附带的原始上下文与任务共 " + suffix.length()
+                    + " 字符，已达到或超过提示词上限 " + CODEGEN_PROMPT_MAX_CHARS
+                    + " 字符，无法在不截断必需上下文的前提下生成提示词；请精简知识库参考材料后重试");
+        }
+        String workingDir = firstNonBlankStr(inst.getClaudeWorkingDir(), inst.getShellWorkingDir(), "");
         // 11-05：生成任务同样并入实例主会话（旧一次性 prompt lane 废弃）；主会话与飞书共享，不做任何 lane 清理
-        String result = measuredChat(job, "prompt-generation", "codegen", pack, supplierLane(job), inst,
-                "按下方公司提示词生成 Skill 执行提示词生成任务。只输出用于下一步供应商开发的最终提示词，保留所有必需材料、来源与 Trellis 流程；本轮不要修改代码，不要调用供应商接口。"
-                        + WORDING_RULE + "\n" + context,   // 元指令尾部拼措辞纪律：约束生成轮自身输出的用词
-                firstNonBlankStr(inst.getClaudeWorkingDir(), inst.getShellWorkingDir(), ""));
-        if (result == null || result.isBlank() || result.startsWith("❌") || STANDBLOCK.matcher(result).find()) {
+        String meta = "按下方公司提示词生成 Skill 执行提示词生成任务。只输出用于下一步供应商开发的最终提示词，保留所有必需材料、来源与 Trellis 流程；本轮不要修改代码，不要调用供应商接口。"
+                + "【字数硬上限】你输出的最终提示词正文不得超过 " + budget + " 个字符；工作台还会在正文后强制附带 " + suffix.length()
+                + " 个字符的原始上下文与任务，因此完整提示词合计不得超过 " + CODEGEN_PROMPT_MAX_CHARS + " 个字符。"
+                + "请合并/精简重复的 skill 模板与说明文字，但必须保留所有必需材料、关键约束、Trellis 流程、实测结论与交付要求。"
+                + WORDING_RULE + "\n" + context;   // 元指令尾部拼措辞纪律：约束生成轮自身输出的用词
+        String result = measuredChat(job, "prompt-generation", "codegen", pack, supplierLane(job), inst, meta, workingDir);
+        if (result == null || result.isBlank() || result.startsWith("❌") || hasStandblockOutsideFences(result)) {
             throw new IllegalArgumentException("提示词 Skill 执行未完成：" + result);
         }
-        String finalPrompt = result + "\n\n## 工作台强制附带的原始上下文与任务\n" + context;
+        // 超预算：同一实例主会话自动再压缩一次；有效则采用，否则保留原文走硬截断兜底
+        if (result.length() > budget) {
+            String compressMeta = "你上一轮输出的提示词共 " + result.length() + " 个字符，超过正文预算 " + budget + " 个字符。"
+                    + "请压缩为不超过 " + budget + " 个字符的最终提示词正文（加上工作台强制附带的 " + suffix.length()
+                    + " 个字符原始上下文后合计不得超过 " + CODEGEN_PROMPT_MAX_CHARS + " 个字符）；"
+                    + "合并/精简重复的 skill 模板与说明文字，保留必需材料、关键约束、Trellis 流程、实测结论与交付要求。"
+                    + "只输出压缩后的提示词正文，不要输出解释。" + WORDING_RULE;
+            try {
+                String compressed = measuredChat(job, "prompt-generation", "codegen", pack, supplierLane(job), inst, compressMeta, workingDir);
+                if (compressed != null && !compressed.isBlank() && !compressed.startsWith("❌") && !hasStandblockOutsideFences(compressed)) {
+                    result = compressed;
+                }
+            } catch (RuntimeException ex) {
+                log.warn("[SupplierJob] 提示词压缩轮失败，保留原文并走硬截断兜底: job={}, {}", jobId, ex.getMessage());
+            }
+        }
+        // 硬性保证最终提示词（含强制附加上下文）≤ 20000 字符
+        result = truncateCodegenResult(result, budget);
+        String finalPrompt = result + suffix;
         kbService.archiveArtifact(job, "generated-prompt", "公司 Skill 生成的对接提示词", finalPrompt);
         job.setGeneratedPromptDigest(SupplierReferenceContext.digest(original));
         jobRepo.save(job);
         return finalPrompt;
+    }
+
+    /** 生成提示词最终长度硬上限（含强制附带的原始上下文与任务） */
+    static final int CODEGEN_PROMPT_MAX_CHARS = 20000;
+    /** 超预算兜底截断标记（计入预算内） */
+    static final String CODEGEN_TRUNCATION_MARKER = "\n\n…（已按 " + CODEGEN_PROMPT_MAX_CHARS + " 字符上限截断）";
+
+    /**
+     * 按正文预算截断结果并附明确截断标记，返回长度必 ≤ budget（不拆分 UTF-16 代理对）。
+     * 极端情况下预算连完整标记都放不下时退化为更短标记，仍保证不超限。
+     */
+    static String truncateCodegenResult(String result, int budget) {
+        if (result == null || result.length() <= budget) return result;
+        if (budget <= 0) return "";
+        String marker = CODEGEN_TRUNCATION_MARKER;
+        int keep = budget - marker.length();
+        if (keep < 0) {
+            String compact = "…（截断）";
+            if (compact.length() <= budget) return cutAt(result, budget - compact.length()) + compact;
+            return cutAt(result, budget);
+        }
+        return cutAt(result, keep) + marker;
+    }
+
+    private static String cutAt(String s, int max) {
+        if (max <= 0) return "";
+        if (s.length() <= max) return s;
+        int end = max;
+        if (Character.isHighSurrogate(s.charAt(end - 1))) end--;
+        return s.substring(0, end);
     }
 
     private String generatedDevelopmentPrompt(SupplierJob job, String currentContext) {
@@ -1545,6 +1603,60 @@ public class SupplierJobService {
 
     /** R5/R6/R7 统一动作规范：Trellis 四段纪律 + 卡点协议 + Postman 实测协议（追加在所有 agent prompt 末尾） */
     static final java.util.regex.Pattern STANDBLOCK = java.util.regex.Pattern.compile("(?m)^\\s*【卡点】");
+
+    /**
+     * 围栏感知的卡点判定：生成提示词常把整段输出包在 Markdown 代码围栏（```text … ```）里，
+     * 其中的说明/示例行（如 skill 模板自带的「   【卡点】/待拍板项的措辞要用户能直接读懂：…」）
+     * 不是真的在向用户提问；只有围栏外以【卡点】开头的行才算卡点。
+     * 逐行跟踪围栏开关：开始围栏为缩进 ≤3 列的 ≥3 个反引号/波浪号（反引号围栏的 info 串不含反引号，
+     * 否则是行内代码而非围栏开始），结束围栏需同字符、长度不短于开始围栏且其后只有空白；
+     * 未闭合围栏内的行都按围栏内处理。
+     */
+    static boolean hasStandblockOutsideFences(String text) {
+        if (text == null) return false;
+        boolean inFence = false;
+        char fenceChar = 0;
+        int fenceLen = 0;
+        for (String line : text.split("\\r?\\n", -1)) {
+            int indent = leadingIndentColumns(line);
+            String trimmed = line.stripLeading();
+            if (!inFence) {
+                if (indent <= 3 && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+                    char ch = trimmed.charAt(0);
+                    int run = 0;
+                    while (run < trimmed.length() && trimmed.charAt(run) == ch) run++;
+                    if (ch != '`' || trimmed.indexOf('`', run) < 0) {
+                        inFence = true;
+                        fenceChar = ch;
+                        fenceLen = run;
+                        continue;
+                    }
+                }
+                if (STANDBLOCK.matcher(line).find()) return true;
+            } else {
+                int run = 0;
+                while (run < trimmed.length() && trimmed.charAt(run) == fenceChar) run++;
+                if (indent <= 3 && run >= fenceLen && trimmed.substring(run).isBlank()) {
+                    inFence = false;
+                    fenceChar = 0;
+                    fenceLen = 0;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 前导缩进列数（空格=1，Tab 对齐到 4 的倍数）：围栏只认 0–3 列缩进，4+ 列是缩进代码块 */
+    private static int leadingIndentColumns(String line) {
+        int col = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == ' ') col++;
+            else if (c == '\t') col += 4 - (col % 4);
+            else break;
+        }
+        return col;
+    }
 
     /**
      * 措辞纪律（2026-11-10 独立需求）：约束实例 agent 的<b>输出</b>用词。11-07 只清理了系统发出的
