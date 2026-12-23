@@ -664,6 +664,9 @@ public class SupplierJobService {
         }
         Rendered rendered = renderWithKnowledge(n.getPrompt(), job, extraInstruction, contextStage(n));
         String prompt = rendered.prompt();
+        if (n.getArtifact() != null && !n.getArtifact().isBlank()) {
+            prompt += "\n\n## 该节点现有工件\n请在此基础上按补充/纠正指示修改，保留未要求改动的有效内容：\n\n" + n.getArtifact();
+        }
         if (!generated.isBlank()) prompt += "\n\n## 公司 Skill 生成的开发提示词\n" + generated;
         if (prompt.length() > 400000) throw new IllegalArgumentException("派发请求超过 400000 字符，请拆分任务");
         String manifest = "准备时间：" + LocalDateTime.now() + "\n知识库：" + kbService.kbCode(job) + "\n阶段：" + contextStage(n) + "\n" + kbService.snapshotDelivery(kbService.kbCode(job), prompt);
@@ -674,7 +677,6 @@ public class SupplierJobService {
         }
         if (!forceNote.isEmpty()) manifest += "\n" + forceNote;
         n.setDeliveryManifest(manifest);
-        n.setToolEvidence("");
         if (knowledgeService != null) n.setKnowledgeRunId(knowledgeService.record(job, nodeId, contextStage(n), rendered.pack(), prompt));
         n.setStatus("RUNNING");
         n.setStartedAt(n.getStartedAt() != null ? n.getStartedAt() : LocalDateTime.now());

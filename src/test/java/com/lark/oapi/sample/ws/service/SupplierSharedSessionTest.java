@@ -115,6 +115,59 @@ class SupplierSharedSessionTest {
     }
 
     @Test
+    void rerunNodeKeepsPreviouslyCollectedProbeEvidence() {
+        SupplierJob job = job();
+        stubBasics(job, instance());
+        SupplierJobNode n = agentNode("DONE", "");
+        n.setNodeId("n2");
+        n.setTitle("接口实测 → 响应示例存档");
+        n.setContextStage("probe");
+        String priorEvidence = "\n## 实测工具事件 Bash @ 2026-12-23T23:40:00\n请求：\n```json\n"
+                + "{\"method\":\"GET\",\"url\":\"https://supplier.example/api\"}\n```\n返回：\n```json\n"
+                + "{\"response\":{\"code\":200,\"body\":\"real response fixture\"}}\n```\n";
+        n.setToolEvidence(priorEvidence);
+        n.setArtifact("原始实测报告");
+        when(nodeRepo.findByJobIdAndNodeId(JOB_ID, "n2")).thenReturn(Optional.of(n));
+        stubChat("重跑后的报告");
+
+        service().runNode(JOB_ID, "n2", "请精简报告");
+
+        // 异步回写：runNode 同步 save 一次 + 虚拟线程 applyNodeReply 再 save 一次
+        verify(nodeRepo, timeout(10_000).atLeast(2)).save(n);
+        assertEquals("重跑后的报告", n.getArtifact());
+        assertEquals("PENDING", n.getStatus());
+        assertTrue(n.getToolEvidence().contains("supplier.example"), "带指示重跑不应清空已采集的实测证据");
+        assertTrue(n.getToolEvidence().contains("real response fixture"));
+        ArgumentCaptor<String> dispatched = ArgumentCaptor.forClass(String.class);
+        verify(agent, timeout(10_000)).chat(eq(INSTANCE_ID), anyString(), dispatched.capture(), anyString(),
+                nullable(String.class), any(TurnListener.class));
+        String message = dispatched.getValue();
+        assertTrue(message.contains("请精简报告"), "重跑应携带本轮补充/纠正指示");
+        assertTrue(message.contains("## 该节点现有工件"), "重跑应在提示词中显式携带该节点现有工件");
+        assertTrue(message.contains("原始实测报告"), "现有工件正文应完整进入提示词");
+        verifyNoLaneEver();
+    }
+
+    @Test
+    void firstRunWithBlankArtifactDoesNotInjectExistingArtifactSection() {
+        SupplierJob job = job();
+        stubBasics(job, instance());
+        SupplierJobNode n = agentNode("PENDING", "");
+        n.setArtifact("");
+        when(nodeRepo.findByJobIdAndNodeId(JOB_ID, "n1")).thenReturn(Optional.of(n));
+        stubChat("首次报告");
+
+        service().runNode(JOB_ID, "n1", "补充要求");
+
+        ArgumentCaptor<String> dispatched = ArgumentCaptor.forClass(String.class);
+        verify(agent, timeout(10_000)).chat(eq(INSTANCE_ID), anyString(), dispatched.capture(), anyString(),
+                nullable(String.class), any(TurnListener.class));
+        String message = dispatched.getValue();
+        assertTrue(message.contains("补充要求"));
+        assertFalse(message.contains("## 该节点现有工件"), "首次运行（工件为空）不应注入现有工件段");
+    }
+
+    @Test
     void answerNodeInjectsIntoSameMainSession() {
         SupplierJob job = job();
         stubBasics(job, instance());
