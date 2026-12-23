@@ -57,6 +57,14 @@ public class BotInstance {
     private String lastClaudeSessionDir = "";
 
     /**
+     * 当前该实例主会话归属的临时需求 id（12-23-adhoc-archive）：创建新任务 / 读取存档成功时更新；
+     * 用于阻止同实例其它未归档任务误用新会话（避免跨需求串上下文）。可空列，getter 不归一为 0L：
+     * null 表示尚未绑定任何临时需求（兼容存量行）。
+     */
+    @Column(name = "active_adhoc_task_id")
+    private Long activeAdHocTaskId;
+
+    /**
      * 绑定的 LLM Wiki kbCode 逗号清单（12-08-llm-wiki）：实例对话时按此注入知识库指针块。
      * 存 kbCode 非档案 id——kbCode 是 Wiki 的稳定自然键（重编译不改）。getter 归一空串。
      */
@@ -139,6 +147,9 @@ public class BotInstance {
     public void setLastClaudeSessionId(String lastClaudeSessionId) { this.lastClaudeSessionId = lastClaudeSessionId; }
     public String getLastClaudeSessionDir() { return lastClaudeSessionDir != null ? lastClaudeSessionDir : ""; }
     public void setLastClaudeSessionDir(String lastClaudeSessionDir) { this.lastClaudeSessionDir = lastClaudeSessionDir; }
+
+    public Long getActiveAdHocTaskId() { return activeAdHocTaskId; }
+    public void setActiveAdHocTaskId(Long activeAdHocTaskId) { this.activeAdHocTaskId = activeAdHocTaskId; }
 
     public String getWikiCodes() { return wikiCodes == null ? "" : wikiCodes; }
     public void setWikiCodes(String wikiCodes) { this.wikiCodes = wikiCodes; }

@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
@@ -163,6 +164,7 @@ public class AdHocService {
     public void recoverInterrupted() {
         try {
             for (AdHocTask t : taskRepo.findAll()) {
+                if (t.isArchived()) continue;   // 已归档任务不参与重启清扫（用户已显式收尾）
                 if (STATUS_READY.equals(t.getStatus()) || STATUS_DRAFT.equals(t.getStatus())
                         || !t.getError().isBlank()) continue;
                 t.setError("上次执行因服务重启中断，已停在原阶段（" + t.getStatus() + "）——请手动继续：解析材料 / 编译 LLM Wiki");
@@ -244,6 +246,21 @@ public class AdHocService {
         taskRepo.save(t);
         t.setKbCode("adhoc-" + t.getId());   // 专属命名空间：不与其他任务共库，删除可整库清理
         taskRepo.save(t);
+        // 12-23-adhoc-archive：新任务强制该实例开启全新 session（销毁旧主会话 + 清空持久化 session id），
+        // 不沿用旧任务/旧会话上下文；同时把实例当前主会话归属记到新任务。异常只 warn，不阻断创建。
+        // 先记归属再重置会话：旧任务在重置窗口内的在途轮次回写会因归属已切换而被跳过，且按 id 重载只写该列。
+        String dir = firstNonBlank(inst.getClaudeWorkingDir(), inst.getShellWorkingDir(), "");
+        String model = inst.getClaudeModel() == null ? "" : inst.getClaudeModel();
+        try {
+            updateActiveAdHocTask(instanceId, t.getId());
+        } catch (RuntimeException ex) {
+            log.warn("[AdHoc] 任务 {} 记录实例会话归属失败（不阻断创建）: {}", t.getId(), ex.getMessage());
+        }
+        try {
+            claudeCodeService.newSession(instanceId, dir, model);
+        } catch (RuntimeException ex) {
+            log.warn("[AdHoc] 任务 {} 强制新 session 失败（不阻断创建）: {}", t.getId(), ex.getMessage());
+        }
         // 兼容通道：老调用方带了 docSources → 逐条登记为 STAGED（只登记，零抓取/零解析/零编译）
         for (String value : lines) {
             kbService.stage(t.getKbCode(), detectType(value), value, null);
@@ -277,7 +294,7 @@ public class AdHocService {
 
     /** 重试本段（幂等：入库按 type+source 去重、Wiki READY 即跳过）——从 status 记录的失败段续跑 */
     public void retryStage(Long taskId) {
-        AdHocTask t = require(taskId);
+        AdHocTask t = requireActive(taskId);
         if (orchestrating.contains(taskId)) throw new IllegalArgumentException("流水线正在推进中，请等待当前段结束");
         if (t.getError().isBlank()) throw new IllegalArgumentException("任务未处于失败/中断状态，无需重试");
         String stage = STAGES.contains(t.getStatus()) ? t.getStatus() : STAGE_INGEST;
@@ -304,12 +321,168 @@ public class AdHocService {
             }
         }
         taskRepo.delete(t);
+        try {
+            clearActiveAdHocTaskIfMatches(t.getInstanceId(), taskId);
+        } catch (RuntimeException ex) {
+            log.warn("[AdHoc] 任务 {} 删除后清理实例会话归属失败（忽略）: {}", taskId, ex.getMessage());
+        }
         log.info("[AdHoc] 任务已删除: id={}, kb={}", taskId, t.getKbCode());
     }
 
     public AdHocTask require(Long taskId) {
         return taskRepo.findById(taskId)
                 .orElseThrow(() -> new IllegalArgumentException("临时需求任务不存在: " + taskId));
+    }
+
+    /** 修改动作统一门禁（12-23-adhoc-archive）：已归档任务只读，必须先「读取存档」恢复 */
+    private AdHocTask requireActive(Long taskId) {
+        return requireActive(taskId, "该临时需求已归档，请先读取存档后再继续");
+    }
+
+    private AdHocTask requireActive(Long taskId, String archivedMessage) {
+        AdHocTask t = require(taskId);
+        if (t.isArchived()) throw new IllegalArgumentException(archivedMessage);
+        return t;
+    }
+
+    // ===== 12-23-adhoc-archive：归档 / 读取存档 =====
+
+    /**
+     * 归档任务（12-23-adhoc-archive）：记录任务 session id 与实例快照，任务从主列表移除、进入存档列表。
+     * 流水线推进中 / 有 PENDING 对话行时拒绝，避免把"正在进行"的任务冻成快照。
+     */
+    public void archive(Long taskId) {
+        AdHocTask t = require(taskId);
+        if (t.isArchived()) throw new IllegalArgumentException("该临时需求已经归档");
+        if (orchestrating.contains(taskId)) {
+            throw new IllegalArgumentException("流水线正在推进中，请等待完成后再归档");
+        }
+        List<AdHocChat> chats = chatRepo.findByTaskIdOrderByIdAsc(taskId);
+        if (chats != null) {
+            for (AdHocChat c : chats) {
+                if ("PENDING".equals(c.getStatus())) {
+                    throw new IllegalArgumentException("对话正在进行中，请等待本轮完成后再归档");
+                }
+            }
+        }
+
+        BotInstance inst = t.getInstanceId() == null ? null
+                : instanceRepo.findById(t.getInstanceId()).orElse(null);
+        String dir = inst == null ? "" : firstNonBlank(inst.getClaudeWorkingDir(), inst.getShellWorkingDir(), "");
+        String sessionId = t.getSessionId();
+        // 实例主会话归属当前任务（或尚未记录归属）时，用当前存活终端 / 持久化最新 session id 修正
+        if (inst != null && (inst.getActiveAdHocTaskId() == null
+                || inst.getActiveAdHocTaskId().equals(taskId))) {
+            String live = null;
+            TerminalSession ts = claudeCodeService.getSession(inst.getId());
+            if (ts != null && ts.getClaudeSessionId() != null && !ts.getClaudeSessionId().isBlank()) {
+                live = ts.getClaudeSessionId();
+            }
+            if (live == null) {
+                String persisted = inst.getLastClaudeSessionId();
+                String lastDir = inst.getLastClaudeSessionDir();
+                if (persisted != null && !persisted.isBlank()
+                        && (lastDir == null || lastDir.isBlank() || lastDir.equals(dir))) {
+                    live = persisted;
+                }
+            }
+            if (live != null) sessionId = live;
+        }
+        if (sessionId == null) sessionId = "";
+
+        t.setSessionId(sessionId);
+        t.setArchived(true);
+        t.setArchivedAt(LocalDateTime.now());
+        t.setArchivedInstanceId(t.getInstanceId());
+        t.setArchivedInstanceName(inst == null || inst.getName() == null ? "" : inst.getName());
+        t.setArchivedSessionDir(dir);
+        taskRepo.save(t);
+        log.info("[AdHoc] 任务 {} 已归档: name={}, instance={}({}), sessionId={}, dir={}",
+                taskId, t.getName(), t.getArchivedInstanceId(), t.getArchivedInstanceName(), sessionId, dir);
+    }
+
+    /** 读取存档失败的可读分类（SESSION_EMPTY / SESSION_MISSING / SESSION_RESUME_FAILED） */
+    public static class SessionUnavailableException extends IllegalArgumentException {
+        public final String code;
+
+        public SessionUnavailableException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    /**
+     * 读取存档（12-23-adhoc-archive）：校验磁盘 session 文件存在 → 严格恢复（--resume 失败即报错，不回退新会话）
+     * → 成功后把任务重新置为未归档并绑定到目标实例。
+     */
+    public AdHocTask restore(Long taskId, Long targetInstanceId) {
+        AdHocTask t = require(taskId);
+        if (!t.isArchived()) throw new IllegalArgumentException("该临时需求尚未归档");
+        if (targetInstanceId == null) throw new IllegalArgumentException("请选择要读取存档的实例");
+        BotInstance inst = instanceRepo.findById(targetInstanceId)
+                .orElseThrow(() -> new IllegalArgumentException("目标实例不存在: " + targetInstanceId));
+        if (!inst.isEnabled()) throw new IllegalArgumentException("目标实例已停用，请选择可用实例");
+        Long previousInstanceId = t.getInstanceId();
+
+        String dir = firstNonBlank(inst.getClaudeWorkingDir(), inst.getShellWorkingDir(), "");
+        String model = inst.getClaudeModel() == null ? "" : inst.getClaudeModel();
+        String sessionId = t.getSessionId();
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new SessionUnavailableException("SESSION_EMPTY",
+                    "读取不了存档：该需求归档前没有记录 session（未产生过对话）");
+        }
+        if (!claudeCodeService.sessionFileExists(dir, sessionId)) {
+            throw new SessionUnavailableException("SESSION_MISSING",
+                    "读取不了存档：磁盘中已找不到该 session 文件（sessionId=" + sessionId
+                            + "，实例工作目录=" + dir + "），可能已被清理或实例工作目录不一致");
+        }
+        try {
+            claudeCodeService.restoreSession(targetInstanceId, dir, model, sessionId);
+        } catch (IOException e) {
+            throw new SessionUnavailableException("SESSION_RESUME_FAILED",
+                    "读取不了存档：该 session 无法恢复（" + e.getMessage() + "）");
+        }
+
+        t.setArchived(false);
+        t.setArchivedAt(null);
+        t.setArchivedInstanceId(null);
+        t.setArchivedInstanceName("");
+        t.setArchivedSessionDir("");
+        t.setInstanceId(targetInstanceId);
+        t.setSessionId(sessionId);
+        taskRepo.save(t);
+        try {
+            updateActiveAdHocTask(targetInstanceId, taskId);
+            if (previousInstanceId != null && !previousInstanceId.equals(targetInstanceId)) {
+                // 任务已迁到目标实例：原实例若仍把主会话归属记在本任务，清掉（避免误拒原实例上的其它未归档任务）
+                clearActiveAdHocTaskIfMatches(previousInstanceId, taskId);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("[AdHoc] 任务 {} 读取存档后更新实例会话归属失败（不影响恢复）: {}", taskId, ex.getMessage());
+        }
+        log.info("[AdHoc] 任务 {} 已读取存档: targetInstance={}({}), sessionId={}", taskId,
+                targetInstanceId, inst.getName(), sessionId);
+        return t;
+    }
+
+    /** 只更新实例的 active_adhoc_task_id 列（按 id 重载，避免旧快照回写 lastClaudeSessionId 等其它列） */
+    private void updateActiveAdHocTask(Long instanceId, Long taskId) {
+        if (instanceId == null) return;
+        instanceRepo.findById(instanceId).ifPresent(fresh -> {
+            fresh.setActiveAdHocTaskId(taskId);
+            instanceRepo.save(fresh);
+        });
+    }
+
+    /** 仅当实例当前主会话归属就是 taskId 时清空该列（不改其它字段；归其它任务时保持不动） */
+    private void clearActiveAdHocTaskIfMatches(Long instanceId, Long taskId) {
+        if (instanceId == null) return;
+        instanceRepo.findById(instanceId).ifPresent(fresh -> {
+            if (taskId.equals(fresh.getActiveAdHocTaskId())) {
+                fresh.setActiveAdHocTaskId(null);
+                instanceRepo.save(fresh);
+            }
+        });
     }
 
     private void startPipeline(Long taskId, String fromStage) {
@@ -360,7 +533,7 @@ public class AdHocService {
      */
     public JsonObject appendSources(Long taskId, String docSources, String chat, String chatTitle,
                                     String noteTitle, String noteSummary, String noteRaw) {
-        AdHocTask t = require(taskId);
+        AdHocTask t = requireActive(taskId);
         if (orchestrating.contains(taskId)) {
             throw new IllegalArgumentException("Wiki 正在编译中，请等待编译结束后再追加材料");
         }
@@ -458,7 +631,7 @@ public class AdHocService {
      * @return {started:[entryId…], skipped:[{id,title,reason}…]}
      */
     public JsonObject parseMaterials(Long taskId, List<Long> entryIds, Boolean site) {
-        AdHocTask t = require(taskId);
+        AdHocTask t = requireActive(taskId);
         if (orchestrating.contains(taskId)) {
             throw new IllegalArgumentException("Wiki 正在编译中，请等待编译结束后再解析材料");
         }
@@ -551,7 +724,7 @@ public class AdHocService {
      * </ul>
      */
     public void buildWiki(Long taskId, boolean skipFailed) {
-        AdHocTask t = require(taskId);
+        AdHocTask t = requireActive(taskId);
         if (orchestrating.contains(taskId)) {
             throw new IllegalArgumentException("Wiki 正在编译中，请等待当前编译结束");
         }
@@ -1531,12 +1704,17 @@ public class AdHocService {
      * 不新建 lane、不 steer、不打断、不新造任何注入机制。
      */
     public void ask(Long taskId, String question) {
-        AdHocTask t = require(taskId);
+        AdHocTask t = requireActive(taskId);
         if (question == null || question.isBlank()) throw new IllegalArgumentException("内容不能为空");
         if (t.getInstanceId() == null) throw new IllegalArgumentException("任务未绑定执行实例，无法对话");
         BotInstance inst = instanceRepo.findById(t.getInstanceId())
                 .orElseThrow(() -> new IllegalArgumentException("绑定实例不存在"));
         if (!inst.isEnabled()) throw new IllegalArgumentException("绑定实例已停用，无法对话");
+        Long ownerId = inst.getActiveAdHocTaskId();
+        if (ownerId != null && !ownerId.equals(taskId)) {
+            throw new IllegalArgumentException("该实例当前主会话属于另一个临时需求（#" + ownerId
+                    + "），请先归档它，或归档本需求后通过「读取存档」恢复");
+        }
 
         // 用户发下一句即视为对上一个卡点的答复：待确认卡收起，本轮在同一主会话自然续接上下文
         clearStandblock(t);
@@ -1564,6 +1742,8 @@ public class AdHocService {
                 try {
                     String reply = claudeCodeService.chat(inst.getId(), "ad-hoc-task-" + taskId, prompt,
                             dir, model, progress);
+                    // 每轮结束（成功）回写该任务最近一次 session id；必须在保存 agent 终态之前
+                    rememberTaskSession(taskId, inst.getId());
                     boolean bad = reply == null || reply.startsWith("❌");
                     String blocker = bad ? null : extractStandblockQuestion(reply);
                     a.setStatus(bad ? "FAILED" : blocker != null ? CHAT_BLOCKED : "DONE");
@@ -1584,6 +1764,8 @@ public class AdHocService {
                     saveQuietly(a);
                     if (blocker != null) markStandblock(taskId, blocker);
                 } catch (Exception e) {
+                    // 失败轮同样尝试回写 session id（--resume 可能已派生新 id，需记录以便归档/恢复）
+                    rememberTaskSession(taskId, inst.getId());
                     a.setText("对话投递失败: " + e.getMessage());
                     a.setStatus("FAILED");
                     saveQuietly(a);
@@ -1595,6 +1777,33 @@ public class AdHocService {
             a.setStatus("FAILED");
             saveQuietly(a);
             throw ex;
+        }
+    }
+
+    /**
+     * 回写任务最近一次已知 session id（12-23-adhoc-archive，按 id 重载只改该列，不复用 ask 开始时旧快照）。
+     * 写前检查实例归属：若该实例当前主会话已归属其它任务（同实例新任务/读取存档切换），跳过回写，
+     * 避免把别人的新 session id 记到旧任务上。任何异常只 warn，不影响对话。
+     */
+    private void rememberTaskSession(Long taskId, Long instanceId) {
+        try {
+            BotInstance inst = instanceId == null ? null : instanceRepo.findById(instanceId).orElse(null);
+            if (inst != null && inst.getActiveAdHocTaskId() != null
+                    && !inst.getActiveAdHocTaskId().equals(taskId)) {
+                log.info("[AdHoc] 任务 {} 跳过 sessionId 回写：实例 {} 当前主会话已归属任务 {}",
+                        taskId, instanceId, inst.getActiveAdHocTaskId());
+                return;
+            }
+            TerminalSession ts = claudeCodeService.getSession(instanceId);
+            String sid = ts == null ? null : ts.getClaudeSessionId();
+            if (sid == null || sid.isBlank()) return;
+            AdHocTask row = taskRepo.findById(taskId).orElse(null);
+            if (row == null) return;
+            if (sid.equals(row.getSessionId())) return;
+            row.setSessionId(sid);
+            taskRepo.save(row);
+        } catch (Exception e) {
+            log.warn("[AdHoc] 任务 {} 记录 sessionId 失败（不影响对话）: {}", taskId, e.getMessage());
         }
     }
 
@@ -1708,10 +1917,19 @@ public class AdHocService {
         return orchestrating.contains(taskId);
     }
 
-    /** 列表行 JSON（轻量：不读 Wiki 版本行） */
+    /** 列表行 JSON（轻量：不读 Wiki 版本行）。默认只返回未归档任务。 */
     public JsonArray listJson() {
+        return listJson(null);
+    }
+
+    /**
+     * 未归档任务列表（12-23-adhoc-archive）：可选按实例过滤（新建表单选中实例时查询该实例未归档需求）。
+     */
+    public JsonArray listJson(Long instanceIdFilter) {
         JsonArray arr = new JsonArray();
         for (AdHocTask t : taskRepo.findAllByOrderByIdDesc()) {
+            if (t.isArchived()) continue;
+            if (instanceIdFilter != null && !instanceIdFilter.equals(t.getInstanceId())) continue;
             JsonObject o = new JsonObject();
             o.addProperty("id", t.getId());
             o.addProperty("name", t.getName());
@@ -1723,8 +1941,50 @@ public class AdHocService {
             o.addProperty("running", orchestrating.contains(t.getId()));
             // 列表只给布尔（问题原文在详情里取）：左侧任务行标"⏸ 待你确认"
             o.addProperty("blocked", !t.getPendingQuestion().isBlank());
+            o.addProperty("archived", false);
+            o.addProperty("sessionId", t.getSessionId());
             o.addProperty("createdAt", String.valueOf(t.getCreatedAt()));
             o.addProperty("updatedAt", String.valueOf(t.getUpdatedAt()));
+            arr.add(o);
+        }
+        return arr;
+    }
+
+    /** 存档列表 JSON（12-23-adhoc-archive）：只返回已归档任务，供「读取存档」弹窗展示与选择 */
+    public JsonArray listArchivedJson() {
+        JsonArray arr = new JsonArray();
+        for (AdHocTask t : taskRepo.findAllByOrderByIdDesc()) {
+            if (!t.isArchived()) continue;
+            JsonObject o = new JsonObject();
+            o.addProperty("id", t.getId());
+            o.addProperty("taskId", t.getId());
+            o.addProperty("name", t.getName());
+            Long iid = t.getArchivedInstanceId() != null ? t.getArchivedInstanceId() : t.getInstanceId();
+            if (iid != null) o.addProperty("instanceId", iid);
+            String iname = t.getArchivedInstanceName();
+            if ((iname == null || iname.isBlank()) && iid != null) {
+                try {
+                    iname = instanceRepo.findById(iid).map(BotInstance::getName).orElse("");
+                } catch (RuntimeException ex) {
+                    iname = "";
+                }
+            }
+            o.addProperty("instanceName", iname == null ? "" : iname);
+            o.addProperty("sessionId", t.getSessionId());
+            o.addProperty("workingDir", t.getArchivedSessionDir());
+            o.addProperty("status", t.getStatus());
+            o.addProperty("wikiStatus", t.getWikiStatus());
+            o.addProperty("archivedAt", t.getArchivedAt() == null ? "" : String.valueOf(t.getArchivedAt()));
+            o.addProperty("createdAt", String.valueOf(t.getCreatedAt()));
+            o.addProperty("updatedAt", String.valueOf(t.getUpdatedAt()));
+            int chatCount = 0;
+            try {
+                List<AdHocChat> chats = chatRepo.findByTaskIdOrderByIdAsc(t.getId());
+                chatCount = chats == null ? 0 : chats.size();
+            } catch (RuntimeException ex) {
+                log.warn("[AdHoc] 任务 {} 统计对话数失败（按 0 处理）: {}", t.getId(), ex.getMessage());
+            }
+            o.addProperty("chatCount", chatCount);
             arr.add(o);
         }
         return arr;
@@ -1746,6 +2006,14 @@ public class AdHocService {
         o.addProperty("running", orchestrating.contains(taskId));
         o.addProperty("docSources", t.getDocSources());
         o.addProperty("siteCrawl", t.isSiteCrawl());
+        o.addProperty("archived", t.isArchived());
+        o.addProperty("sessionId", t.getSessionId());
+        if (t.isArchived()) {
+            o.addProperty("archivedAt", t.getArchivedAt() == null ? "" : String.valueOf(t.getArchivedAt()));
+            if (t.getArchivedInstanceId() != null) o.addProperty("archivedInstanceId", t.getArchivedInstanceId());
+            o.addProperty("archivedInstanceName", t.getArchivedInstanceName());
+            o.addProperty("archivedSessionDir", t.getArchivedSessionDir());
+        }
         // 待确认卡（决策 3/4）：问题原文是权威事实源；notifyError 非空时卡片明示"飞书通知失败：<原因>"
         o.addProperty("pendingQuestion", t.getPendingQuestion());
         o.addProperty("notifyError", t.getNotifyError());

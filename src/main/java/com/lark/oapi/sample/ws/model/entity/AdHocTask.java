@@ -129,6 +129,36 @@ public class AdHocTask {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    /**
+     * 该任务最近一次已知的 Claude Code session id（12-23-adhoc-archive）：每轮对话结束回写，
+     * 归档时作为存档 session id 供「读取存档」恢复。可空列（存量行 NULL → getter 归一空串）。
+     */
+    @Column(name = "session_id", length = 64)
+    private String sessionId = "";
+
+    /**
+     * 是否已归档。用包装类型：ddl-auto=update 给存量行加列后值为 NULL，primitive 装载会崩
+     * （见 database-guidelines.md 12-09 事故）；getter 归一 Boolean.TRUE.equals（NULL = 未归档）。
+     */
+    @Column(name = "archived")
+    private Boolean archived = false;
+
+    /** 归档时间 */
+    @Column(name = "archived_at")
+    private LocalDateTime archivedAt;
+
+    /** 归档时使用的实例 id 快照 */
+    @Column(name = "archived_instance_id")
+    private Long archivedInstanceId;
+
+    /** 归档时实例名称快照 */
+    @Column(name = "archived_instance_name", length = 255)
+    private String archivedInstanceName = "";
+
+    /** 归档时实例工作目录快照（展示/排障；磁盘恢复校验以所选实例当前目录为准） */
+    @Column(name = "archived_session_dir", length = 512)
+    private String archivedSessionDir = "";
+
     @PrePersist
     void onCreate() { createdAt = updatedAt = LocalDateTime.now(); }
 
@@ -189,4 +219,26 @@ public class AdHocTask {
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    /** 空值归一：存量行 NULL 按空串（ddl-auto=update 加列语义） */
+    public String getSessionId() { return sessionId == null ? "" : sessionId; }
+    public void setSessionId(String sessionId) { this.sessionId = sessionId; }
+
+    /** 空值归一：存量行 archived 为 NULL 按未归档（ddl-auto=update 加列语义） */
+    public boolean isArchived() { return Boolean.TRUE.equals(archived); }
+    public void setArchived(boolean archived) { this.archived = archived; }
+
+    public LocalDateTime getArchivedAt() { return archivedAt; }
+    public void setArchivedAt(LocalDateTime archivedAt) { this.archivedAt = archivedAt; }
+
+    public Long getArchivedInstanceId() { return archivedInstanceId; }
+    public void setArchivedInstanceId(Long archivedInstanceId) { this.archivedInstanceId = archivedInstanceId; }
+
+    /** 空值归一：存量行 NULL 按空串 */
+    public String getArchivedInstanceName() { return archivedInstanceName == null ? "" : archivedInstanceName; }
+    public void setArchivedInstanceName(String archivedInstanceName) { this.archivedInstanceName = archivedInstanceName; }
+
+    /** 空值归一：存量行 NULL 按空串 */
+    public String getArchivedSessionDir() { return archivedSessionDir == null ? "" : archivedSessionDir; }
+    public void setArchivedSessionDir(String archivedSessionDir) { this.archivedSessionDir = archivedSessionDir; }
 }

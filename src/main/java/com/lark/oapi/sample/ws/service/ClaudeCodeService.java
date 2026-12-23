@@ -6,6 +6,8 @@ import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +27,16 @@ public class ClaudeCodeService {
 
     /** instanceId → 常驻终端会话 */
     private final Map<Long, TerminalSession> sessions = new ConcurrentHashMap<>();
+
+    /**
+     * 每实例生命周期锁（12-23-adhoc-archive）：串行化同实例的 getOrCreate / newSession / restoreSession，
+     * 避免并发重建/替换同实例主会话互相踩踏。intrinsic 锁可重入（newSession 内调 getOrCreate）。
+     */
+    private final ConcurrentHashMap<Long, Object> sessionLocks = new ConcurrentHashMap<>();
+
+    private Object sessionLock(Long instanceId) {
+        return sessionLocks.computeIfAbsent(instanceId, k -> new Object());
+    }
 
     private final com.lark.oapi.sample.ws.repository.BotInstanceRepository instanceRepo;
 
@@ -92,14 +104,141 @@ public class ClaudeCodeService {
      * 随后新建会话的 init 监听器会把新 id 落库。
      */
     public void newSession(Long instanceId, String workingDir, String model) {
-        destroySession(instanceId);
-        clearPersistedSessionId(instanceId);
-        try {
-            getOrCreate(instanceId, workingDir, model);
-            log.info("[ClaudeCode] 已重置 session (instanceId={})", instanceId);
-        } catch (IOException e) {
-            log.error("[ClaudeCode] 重置 session 失败", e);
+        synchronized (sessionLock(instanceId)) {
+            destroySession(instanceId);
+            clearPersistedSessionId(instanceId);
+            try {
+                getOrCreate(instanceId, workingDir, model);
+                log.info("[ClaudeCode] 已重置 session (instanceId={})", instanceId);
+            } catch (IOException e) {
+                log.error("[ClaudeCode] 重置 session 失败", e);
+            }
         }
+    }
+
+    /**
+     * 强制以指定 sessionId 恢复实例主会话（12-23-adhoc-archive「读取存档」）。
+     * <p>
+     * 与普通 {@link #getOrCreate} 的「--resume 失败静默回退全新会话」不同：本方法新建
+     * {@link TerminalSession} 并开启 {@code strictResume}，--resume 启动失败直接抛 {@link IOException}，
+     * 绝不静默起全新会话冒充恢复成功。失败时保留原实例主会话（不销毁、不替换）。
+     *
+     * @throws IOException sessionId 为空 / 磁盘找不到 session 文件 / --resume 启动失败
+     */
+    public void restoreSession(Long instanceId, String workingDir, String model, String sessionId) throws IOException {
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new IOException("恢复会话失败：sessionId 为空");
+        }
+        if (!sessionFileExists(workingDir, sessionId)) {
+            throw new IOException("恢复会话失败：磁盘中找不到 session 文件（sessionId=" + sessionId + "）");
+        }
+        synchronized (sessionLock(instanceId)) {
+            int sandboxLevel = instanceRepo.findById(instanceId)
+                    .map(com.lark.oapi.sample.ws.model.entity.BotInstance::getSandboxLevel)
+                    .orElse(SandboxPolicy.LEVEL_FULL);
+            TerminalSession current = sessions.get(instanceId);
+            if (current != null && current.isAlive()
+                    && sessionId.equals(current.getClaudeSessionId())
+                    && !needsRebuild(current, workingDir, model, sandboxLevel)) {
+                persistSessionId(instanceId, sessionId, workingDir);
+                log.info("[ClaudeCode] 主会话已是目标 session，直接复用: instanceId={}, sessionId={}", instanceId, sessionId);
+                return;
+            }
+            String key = instanceId + ":" + (workingDir != null ? workingDir : "");
+            TerminalSession restored = createSession(key, workingDir, model, sandboxLevel);
+            restored.setStrictResume(true);
+            restored.inheritSessionId(sessionId);
+            // 每轮 init 事件把最新 sessionID 落库（--resume 会派生新 id）；写库失败只 warn，不影响对话
+            restored.setSessionIdListener(id -> persistSessionId(instanceId, id, workingDir));
+            try {
+                restored.start();
+            } catch (IOException e) {
+                try {
+                    restored.destroy();
+                } catch (RuntimeException ignore) {
+                    // 清理失败不影响抛给上层的原始启动错误
+                }
+                throw e;
+            } catch (RuntimeException e) {
+                try {
+                    restored.destroy();
+                } catch (RuntimeException ignore) {
+                }
+                throw e;
+            }
+            TerminalSession old = sessions.put(instanceId, restored);
+            if (old != null && old != restored) {
+                try {
+                    old.destroy();
+                } catch (RuntimeException ex) {
+                    log.warn("[ClaudeCode] 恢复会话时销毁旧终端失败（忽略）: instanceId={}, {}", instanceId, ex.getMessage());
+                }
+            }
+            String currentId = restored.getClaudeSessionId();
+            persistSessionId(instanceId, currentId == null || currentId.isBlank() ? sessionId : currentId, workingDir);
+            log.info("[ClaudeCode] 已恢复主会话: instanceId={}, dir={}, sessionId={}", instanceId, workingDir, sessionId);
+        }
+    }
+
+    /** 终端会话工厂（包级可见，供单测子类覆写返回 mock，避免拉起真实 CLI 进程） */
+    TerminalSession createSession(String key, String workingDir, String model, int sandboxLevel) {
+        return new TerminalSession(key, workingDir, model, sandboxLevel);
+    }
+
+    /**
+     * Claude Code 会话目录编码（纯函数）：去掉末尾路径分隔符（保留盘符根语义；空串返回空串），
+     * 每个非 {@code [A-Za-z0-9]} 字符替换为 {@code -}。
+     * 例：{@code D:\dida\SupplierV2} → {@code D--dida-SupplierV2}。
+     */
+    static String encodeProjectDir(String workingDir) {
+        if (workingDir == null || workingDir.isEmpty()) return "";
+        String s = workingDir;
+        while (s.length() > 1 && (s.endsWith("/") || s.endsWith("\\"))) {
+            // 盘符根（如 D:\ / D:/）保留，不剥成 D:
+            if (s.length() == 3 && s.charAt(1) == ':' && (s.charAt(2) == '/' || s.charAt(2) == '\\')) break;
+            s = s.substring(0, s.length() - 1);
+        }
+        return s.replaceAll("[^A-Za-z0-9]", "-");
+    }
+
+    /** 会话文件路径（纯函数）：{configDir}/projects/{encodeProjectDir(workingDir)}/{sessionId}.jsonl */
+    static Path sessionFilePath(Path configDir, String workingDir, String sessionId) {
+        return configDir.resolve("projects")
+                .resolve(encodeProjectDir(workingDir))
+                .resolve(sessionId + ".jsonl");
+    }
+
+    /** Claude 配置根目录：优先 CLAUDE_CONFIG_DIR（其下存在 projects 目录时），否则 ~/.claude */
+    Path claudeConfigRoot() {
+        String cfgDir = System.getenv("CLAUDE_CONFIG_DIR");
+        if (cfgDir != null && !cfgDir.isBlank()) {
+            try {
+                Path p = Path.of(cfgDir);
+                if (Files.isDirectory(p.resolve("projects"))) return p;
+            } catch (RuntimeException ignore) {
+                // 非法路径配置 → 回退默认目录
+            }
+        }
+        return Path.of(System.getProperty("user.home"), ".claude");
+    }
+
+    /**
+     * 检查某工作目录下是否存在指定 session 的会话文件（纯函数便于单测）。
+     * sessionId 必须非空且只含 {@code [A-Za-z0-9_-]}（防路径穿越）；任何异常返回 false。
+     */
+    static boolean sessionFileExists(Path configDir, String workingDir, String sessionId) {
+        try {
+            if (configDir == null || sessionId == null || sessionId.isBlank()) return false;
+            if (!sessionId.matches("[A-Za-z0-9_-]+")) return false;
+            return Files.isRegularFile(sessionFilePath(configDir, workingDir == null ? "" : workingDir, sessionId));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 检查当前 Claude 配置目录下是否存在该 session 文件（“读取存档”磁盘校验入口） */
+    public boolean sessionFileExists(String workingDir, String sessionId) {
+        return sessionFileExists(claudeConfigRoot(), workingDir, sessionId);
     }
 
     /** 配置模型比对（null/空串归一）：必须用 getConfiguredModel()，不能用展示用 getModel()（空模型会回落 detectedModel） */
@@ -118,8 +257,15 @@ public class ClaudeCodeService {
     /**
      * 获取或创建终端会话。
      * 如果会话已存在且进程存活且配置未变，直接复用；否则创建新的。
+     * 每实例生命周期锁串行化同实例重建（与 newSession / restoreSession 共用）。
      */
     private TerminalSession getOrCreate(Long instanceId, String workingDir, String model) throws IOException {
+        synchronized (sessionLock(instanceId)) {
+            return getOrCreateLocked(instanceId, workingDir, model);
+        }
+    }
+
+    private TerminalSession getOrCreateLocked(Long instanceId, String workingDir, String model) throws IOException {
         // 沙箱档位是进程旗标的一部分：从实例配置读取，变更时随 dir/model 一起触发会话重建
         Optional<com.lark.oapi.sample.ws.model.entity.BotInstance> instanceOpt = instanceRepo.findById(instanceId);
         int sandboxLevel = instanceOpt
@@ -148,7 +294,7 @@ public class ClaudeCodeService {
         }
 
         String sessionKey = instanceId + ":" + (workingDir != null ? workingDir : "");
-        session = new TerminalSession(sessionKey, workingDir, model, sandboxLevel);
+        session = createSession(sessionKey, workingDir, model, sandboxLevel);
         // ②b 服务重启续接：内存会话没了（sessions map 随 JVM 重启清空），但实例行持久化了同目录的最新
         // sessionID → --resume 接回上下文。内存 inherit（同 JVM 进程崩溃）优先，它总是最新或相等。
         if (inherit == null) {

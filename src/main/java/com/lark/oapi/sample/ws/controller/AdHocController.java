@@ -31,10 +31,16 @@ public class AdHocController {
         this.employeeService = employeeService;
     }
 
-    /** 任务列表 */
+    /** 任务列表（默认仅未归档；instanceId 可选过滤该实例未归档需求） */
     @GetMapping(value = "/api/ad-hoc-tasks", produces = "application/json;charset=UTF-8")
-    public ResponseEntity<String> list() {
-        return ResponseEntity.ok(adHocTasks.listJson().toString());
+    public ResponseEntity<String> list(@RequestParam(value = "instanceId", required = false) Long instanceId) {
+        return ResponseEntity.ok(adHocTasks.listJson(instanceId).toString());
+    }
+
+    /** 存档列表（12-23-adhoc-archive）：已归档记录，供「读取存档」弹窗展示 */
+    @GetMapping(value = "/api/ad-hoc-tasks/archived", produces = "application/json;charset=UTF-8")
+    public ResponseEntity<String> archived() {
+        return ResponseEntity.ok(adHocTasks.listArchivedJson().toString());
     }
 
     /**
@@ -82,6 +88,61 @@ public class AdHocController {
             return ResponseEntity.ok(adHocTasks.detail(id).toString());
         } catch (IllegalArgumentException e) {
             return err(e.getMessage());
+        }
+    }
+
+    /** 归档（12-23-adhoc-archive）：记录 session/实例快照，任务从主列表移入存档列表 */
+    @PostMapping(value = "/api/ad-hoc-tasks/{id}/archive", produces = "application/json;charset=UTF-8")
+    public ResponseEntity<String> archive(@PathVariable Long id) {
+        try {
+            adHocTasks.archive(id);
+            return ResponseEntity.ok(adHocTasks.detail(id).toString());
+        } catch (IllegalArgumentException e) {
+            return err(e.getMessage());
+        }
+    }
+
+    /**
+     * 读取存档（12-23-adhoc-archive）：body {instanceId}
+     * 权限口径与创建一致（RequestIdentity.creator + 员工 supplier 权限 + 实例独占校验）；
+     * 磁盘找不到 session / --resume 失败返回 400 + code（SESSION_EMPTY/SESSION_MISSING/SESSION_RESUME_FAILED），
+     * 不修改任务。
+     */
+    @PostMapping(value = "/api/ad-hoc-tasks/{id}/restore", produces = "application/json;charset=UTF-8")
+    public ResponseEntity<String> restore(@PathVariable Long id, @RequestBody(required = false) String rawBody,
+                                          jakarta.servlet.http.HttpServletRequest req) {
+        try {
+            JsonObject body = rawBody == null || rawBody.isBlank()
+                    ? new JsonObject() : JsonParser.parseString(rawBody).getAsJsonObject();
+            Long targetInstanceId = body.has("instanceId") && !body.get("instanceId").isJsonNull()
+                    ? body.get("instanceId").getAsLong() : null;
+            if (targetInstanceId == null) {
+                return err("请选择要读取存档的实例");
+            }
+            // 与创建同口径：创建者权限 + 实例独占闸门
+            Long creator = RequestIdentity.creator(req, null);
+            Long creatorId = null;
+            if (creator != null) {
+                var emp = employeeService.requirePermission(creator, "supplier");
+                creatorId = emp.getId();
+            }
+            employeeService.assertInstancesUsable(List.of(targetInstanceId), creatorId);
+            adHocTasks.restore(id, targetInstanceId);
+            return ResponseEntity.ok(adHocTasks.detail(id).toString());
+        } catch (SecurityException e) {
+            JsonObject fo = new JsonObject();
+            fo.addProperty("error", e.getMessage());
+            return ResponseEntity.status(403).body(fo.toString());
+        } catch (AdHocService.SessionUnavailableException e) {
+            JsonObject o = new JsonObject();
+            o.addProperty("error", e.getMessage());
+            o.addProperty("code", e.code);
+            return ResponseEntity.badRequest().body(o.toString());
+        } catch (IllegalArgumentException e) {
+            return err(e.getMessage());
+        } catch (Exception e) {
+            log.error("[AdHoc] 读取存档失败 task={}", id, e);
+            return err("读取存档失败: " + e.getMessage());
         }
     }
 

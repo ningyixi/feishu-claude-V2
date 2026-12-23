@@ -82,10 +82,17 @@ public class TerminalSession {
      * 回调在 reader 协议解析线程上执行，实现方不得阻塞、不得抛异常（本类会吞掉并打 warn）。
      */
     private volatile java.util.function.Consumer<String> sessionIdListener;
-    /** 进程崩溃/看门狗重启时用 --resume 接回原会话上下文（-Dterminal.resumeOnRestart=false 关闭） */
-    private static final boolean RESUME_ON_RESTART = Boolean.parseBoolean(System.getProperty("terminal.resumeOnRestart", "true"));
+    /** 进程崩溃/看门狗重启时用 --resume 接回原会话上下文（-Dterminal.resumeOnRestart=false 关闭；严格恢复模式不受此开关影响） */
+    static boolean resumeOnRestart() {
+        return Boolean.parseBoolean(System.getProperty("terminal.resumeOnRestart", "true"));
+    }
     /** 本次进程启动是否带了 --resume；若进程在收到 init 前就退出，视为恢复失败，下次改为全新会话 */
     private volatile String resumingFrom;
+    /**
+     * 严格恢复模式（12-23-adhoc-archive「读取存档」）：为 true 时 --resume 启动失败直接抛 IOException，
+     * <b>绝不回退全新启动</b>；reader 在 init 前退出也不清空 claudeSessionId（不能静默变成全新会话）。
+     */
+    private volatile boolean strictResume;
     private volatile boolean initSeen;
     private volatile String detectedModel;
     private volatile boolean alive;
@@ -151,6 +158,10 @@ public class TerminalSession {
 
     public int getSandboxLevel() { return sandboxLevel; }
 
+    /** 严格恢复模式开关（读取存档场景）：true 时 --resume 失败直接抛错、不回退全新会话 */
+    public void setStrictResume(boolean strictResume) { this.strictResume = strictResume; }
+    public boolean isStrictResume() { return strictResume; }
+
     /** 额外授权目录（多工作区需求：除 cwd 外的其它仓库，拼成 --add-dir） */
     private List<String> extraDirs = List.of();
     public void setExtraDirs(List<String> dirs) { this.extraDirs = dirs != null ? List.copyOf(dirs) : List.of(); }
@@ -174,23 +185,40 @@ public class TerminalSession {
         initSeen = false;
         detectedModel = null;
 
-        // 曾经拿到过 session_id（说明是重启而非首次启动）→ 尝试接回上下文，避免崩溃一次就"失忆"
-        boolean resuming = RESUME_ON_RESTART && claudeSessionId != null && !claudeSessionId.isBlank();
+        // 曾经拿到过 session_id（说明是重启而非首次启动）→ 尝试接回上下文，避免崩溃一次就"失忆"。
+        // 严格恢复（读取存档）必须尝试 --resume：即使全局关了 terminal.resumeOnRestart 也绝不静默变全新会话。
+        boolean resuming = (strictResume || resumeOnRestart()) && claudeSessionId != null && !claudeSessionId.isBlank();
         resumingFrom = resuming ? claudeSessionId : null;
 
         if (resuming) {
+            SpawnResult r = null;
+            IOException spawnError = null;
             try {
-                SpawnResult r = spawn(resumingFrom, RESUME_LIVENESS_MS);
-                if (r.process != null) {
-                    attach(r.process);
-                    return;
-                }
-                log.warn("[Terminal] --resume {} 启动即退出（{}），改为全新会话",
-                        resumingFrom, describeStartFailure(r.exitCode, r.stderr));
+                r = spawn(resumingFrom, RESUME_LIVENESS_MS);
             } catch (InterruptedIOException ie) {
                 throw ie;
             } catch (IOException e) {
-                log.warn("[Terminal] --resume {} 启动失败（{}），改为全新会话", resumingFrom, e.getMessage());
+                spawnError = e;
+            }
+            if (r != null && r.process != null) {
+                attach(r.process);
+                return;
+            }
+            if (strictResume) {
+                // 严格恢复：读不到就报错——绝不静默回退全新会话（否则用户以为恢复了旧上下文，实际是空白会话）
+                String reason = spawnError != null
+                        ? spawnError.getMessage()
+                        : describeStartFailure(r.exitCode, r.stderr);
+                String msg = "恢复会话失败（--resume " + resumingFrom + "）：" + reason;
+                lastStartFailure = msg;
+                log.warn("[Terminal] {}", msg);
+                throw spawnError != null ? new IOException(msg, spawnError) : new IOException(msg);
+            }
+            if (spawnError != null) {
+                log.warn("[Terminal] --resume {} 启动失败（{}），改为全新会话", resumingFrom, spawnError.getMessage());
+            } else {
+                log.warn("[Terminal] --resume {} 启动即退出（{}），改为全新会话",
+                        resumingFrom, describeStartFailure(r.exitCode, r.stderr));
             }
             claudeSessionId = null;
             resumingFrom = null;
@@ -851,8 +879,13 @@ public class TerminalSession {
                 if (current) {
                     alive = false;
                     if (resumingFrom != null && !initSeen) {
-                        log.warn("[Terminal] --resume {} 失败（进程在 init 前退出），下次启动改为全新会话", resumingFrom);
-                        claudeSessionId = null;
+                        if (strictResume) {
+                            log.warn("[Terminal] --resume {} 失败（进程在 init 前退出），严格恢复模式保留 sessionID",
+                                    resumingFrom);
+                        } else {
+                            log.warn("[Terminal] --resume {} 失败（进程在 init 前退出），下次启动改为全新会话", resumingFrom);
+                            claudeSessionId = null;
+                        }
                     }
                 }
             }

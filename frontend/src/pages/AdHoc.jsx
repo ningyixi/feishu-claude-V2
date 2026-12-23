@@ -32,6 +32,7 @@ const KB_STATUS = {
   FAILED: { label: '解析失败', color: '#dc2626' },
 }
 const stepOf = (detail, key) => (detail?.steps || []).find(s => s.key === key) || { key, status: 'PENDING' }
+const fmtTime = v => (v ? String(v).replace('T', ' ').substring(0, 19) : '—')
 
 // PENDING 行的"已运行"时长（本地时钟算，每次轮询重渲染自然刷新）
 function elapsedLabel(createdAt) {
@@ -52,6 +53,8 @@ export default function AdHoc() {
   const [toast, setToast] = useState(null)
   const [tasks, setTasks] = useState([])
   const [dirOpen, setDirOpen] = useState(false)
+  const [archivesOpen, setArchivesOpen] = useState(false)
+  const [taskRefreshKey, setTaskRefreshKey] = useState(0)
   const confirmAction = useConfirm()
 
   function showToast(msg, type) {
@@ -95,6 +98,10 @@ export default function AdHoc() {
               <Icon name="folder" size={15}/>任务目录<span className="task-dir-count">{tasks.length}</span>
             </button>
           )}
+          <button type="button" className="btn" data-archives-button
+            aria-haspopup="dialog" onClick={() => setArchivesOpen(true)}>
+            📦 读取存档
+          </button>
           {!creating && <button className="btn btn-primary" onClick={() => setRoute({ view: 'create' })}>
             <Icon name="plus" size={16}/>新建任务
           </button>}
@@ -102,7 +109,11 @@ export default function AdHoc() {
       </header>
 
       {creating && <CreateTask onDone={id => setRoute(id ? { task: String(id) } : {})} showToast={showToast} />}
-      {!creating && taskId && <TaskDetail key={taskId} taskId={taskId} onDeleted={() => setRoute({})} showToast={showToast} />}
+      {!creating && taskId && (
+        <TaskDetail key={`${taskId}-${taskRefreshKey}`} taskId={taskId} showToast={showToast}
+          onDeleted={() => setRoute({})}
+          onArchived={() => { loadTasks(); setDirOpen(false); setRoute({}) }} />
+      )}
       {!working && (
         <div className="task-columns task-columns-idle">
           <TaskListPane tasks={tasks} selectedId={null} onSelect={selectTask} onRemove={removeTask} />
@@ -121,6 +132,18 @@ export default function AdHoc() {
             <TaskListPane tasks={tasks} selectedId={taskId} onSelect={selectTask} onRemove={removeTask} showTitle={false} />
           </div>
         </Surface>
+      )}
+      {archivesOpen && (
+        <ArchiveDialog
+          onClose={() => setArchivesOpen(false)}
+          showToast={showToast}
+          onRestored={d => {
+            setArchivesOpen(false)
+            loadTasks()
+            setTaskRefreshKey(k => k + 1)
+            const restoredId = d?.id
+            setRoute(restoredId ? { task: String(restoredId) } : {})
+          }} />
       )}
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
@@ -164,10 +187,29 @@ function CreateTask({ onDone, showToast }) {
   const [instances, setInstances] = useState([])
   const [form, setForm] = useState({ name: '', instanceId: '' })
   const [saving, setSaving] = useState(false)
+  const [unarchivedWarning, setUnarchivedWarning] = useState(null)   // 选中实例存在未归档需求时列出提示（可关闭，不阻塞创建）
+  const warningSeq = useRef(0)
 
   useEffect(() => {
     fetch('/api/instances').then(r => r.json()).then(setInstances).catch(() => {})
   }, [])
+
+  function chooseInstance(val) {
+    setForm(f => ({ ...f, instanceId: val }))
+    setUnarchivedWarning(null)
+    const seq = ++warningSeq.current
+    if (!val) return
+    fetch(`/api/ad-hoc-tasks?instanceId=${encodeURIComponent(val)}`)
+      .then(r => (r.ok ? r.json() : []))
+      .then(rows => {
+        if (seq !== warningSeq.current) return
+        const list = Array.isArray(rows)
+          ? rows.filter(t => !t.archived && String(t.instanceId) === String(val))
+          : []
+        if (list.length > 0) setUnarchivedWarning(list)
+      })
+      .catch(() => {})   // 查询失败静默，不阻塞创建
+  }
 
   async function submit() {
     if (!form.instanceId) return showToast('请绑定执行实例', 'error')
@@ -188,7 +230,8 @@ function CreateTask({ onDone, showToast }) {
   }
 
   return (
-    <DraftPage ref={pageFormRef}><div className="card">
+    <>
+      <DraftPage ref={pageFormRef}><div className="card">
       <h2 style={{ fontSize: 15, fontWeight: 700, margin: '0 0 12px' }}>🛰️ 新建临时需求任务</h2>
       <div className="form-group">
         <label className="form-label">任务名（选填，留空自动生成）</label>
@@ -196,8 +239,8 @@ function CreateTask({ onDone, showToast }) {
           onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
       </div>
       <div className="form-group">
-        <label className="form-label">绑定实例 *（Wiki 编译与后续对话都在这台实例的主会话上，与飞书私聊同会话）</label>
-        <select className="form-input" value={form.instanceId} onChange={e => setForm(f => ({ ...f, instanceId: e.target.value }))}>
+        <label className="form-label">绑定实例 *（创建时会为该实例开启全新 session——不沿用旧任务/旧会话上下文）</label>
+        <select className="form-input" value={form.instanceId} onChange={e => chooseInstance(e.target.value)}>
           <option value="">（请选择）</option>
           {instances.filter(i => i.enabled).map(i => {
             const occ = occupied[String(i.id)]
@@ -220,16 +263,185 @@ function CreateTask({ onDone, showToast }) {
         <button className="btn" onClick={() => onDone(null)}>取消</button>
         <button className="btn btn-primary" data-create-submit onClick={submit} disabled={saving}>{saving ? '创建中…' : '🚀 创建任务'}</button>
       </div>
-    </div></DraftPage>
+      </div></DraftPage>
+
+      {unarchivedWarning && (
+        <Surface kind="dialog" className="adhoc-unarchived-surface" label="未归档临时需求提示" onClose={() => setUnarchivedWarning(null)}>
+          <div className="modal-box adhoc-unarchived-dialog" data-unarchived-warning>
+            <div className="modal-title">⚠️ 该实例还有未归档的临时需求</div>
+            <div className="modal-body" style={{ fontSize: 13, lineHeight: 1.75 }}>
+              新建任务会为该实例<b>开启全新的 session</b>（销毁当前主会话并清空持久化 session id），
+              不会沿用旧任务的上下文。建议先归档这些需求，之后可在「读取存档」中选择实例恢复对应 session 继续。
+            </div>
+            <div className="adhoc-unarchived-list">
+              {unarchivedWarning.map(t => (
+                <div key={t.id} className="adhoc-unarchived-row" data-unarchived-row>
+                  <span className="adhoc-unarchived-name"><b>#{t.id}</b> {t.name || '（未命名任务）'}</span>
+                  <span className="hook-badge dim">{TASK_STATUS_LABEL[t.status] || t.status || '—'}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 12 }}>
+              不强制归档：点击右上角 × 关闭后仍可继续创建。
+            </div>
+            <div className="surface-actions">
+              <button type="button" className="btn btn-primary" data-unarchived-continue onClick={() => setUnarchivedWarning(null)}>
+                知道了，继续创建
+              </button>
+            </div>
+          </div>
+        </Surface>
+      )}
+    </>
+  )
+}
+
+// ===== 读取存档弹窗：列出归档记录，选择目标实例恢复该 session 并继续任务 =====
+
+function ArchiveDialog({ onClose, onRestored, showToast }) {
+  const occupied = useOccupied()
+  const [archives, setArchives] = useState([])
+  const [instances, setInstances] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [selectedId, setSelectedId] = useState(null)
+  const [targetInstanceId, setTargetInstanceId] = useState('')
+  const [restoring, setRestoring] = useState(false)
+  const [submitError, setSubmitError] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    Promise.all([
+      fetch('/api/ad-hoc-tasks/archived').then(r => (r.ok ? r.json() : [])).catch(() => []),
+      fetch('/api/instances').then(r => (r.ok ? r.json() : [])).catch(() => []),
+    ]).then(([rows, insts]) => {
+      if (!alive) return
+      const list = Array.isArray(rows) ? rows : []
+      setArchives(list)
+      setInstances(Array.isArray(insts) ? insts : [])
+      if (list.length > 0) setSelectedId(list[0].id)
+      setLoading(false)
+    })
+    return () => { alive = false }
+  }, [])
+
+  const selected = archives.find(r => r.id === selectedId) || null
+
+  function selectRecord(id) {
+    setSelectedId(id)
+    setTargetInstanceId('')
+    setSubmitError('')
+  }
+
+  async function restore() {
+    if (!selected || !targetInstanceId || restoring) return
+    setRestoring(true)
+    setSubmitError('')
+    try {
+      const res = await fetch(`/api/ad-hoc-tasks/${selected.id}/restore`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instanceId: Number(targetInstanceId) }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const msg = d.error || '读取存档失败'
+        setSubmitError(msg)
+        showToast(msg, 'error')
+        return
+      }
+      showToast('已读取存档「' + (d.name || selected.name) + '」并切换到所选实例的 session', 'success')
+      onRestored?.({ ...d, id: d.id || selected.id })
+    } catch (e) {
+      const msg = '读取存档失败：' + ((e && e.message) || '网络异常')
+      setSubmitError(msg)
+      showToast(msg, 'error')
+    } finally { setRestoring(false) }
+  }
+
+  return (
+    <Surface kind="dialog" className="adhoc-archive-dialog" label="读取存档" onClose={onClose}>
+      <div className="modal-box" data-archive-dialog>
+        <div className="modal-title">📦 读取存档</div>
+        {loading ? (
+          <div className="empty" style={{ padding: '18px 0' }}>加载中…</div>
+        ) : archives.length === 0 ? (
+          <div className="empty" data-archive-empty style={{ padding: '18px 0' }}>还没有归档的临时需求</div>
+        ) : (
+          <>
+            <div className="adhoc-archive-list" data-archive-list>
+              {archives.map(r => (
+                <div key={r.id} role="button" tabIndex={0} data-archive-row={r.id}
+                  aria-pressed={selectedId === r.id}
+                  className={'adhoc-archive-row' + (selectedId === r.id ? ' selected' : '')}
+                  onClick={() => selectRecord(r.id)}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRecord(r.id) } }}>
+                  <div className="adhoc-archive-row-main">
+                    <span className="adhoc-archive-row-name">{r.name || `任务 #${r.taskId ?? r.id}`}</span>
+                    <span className="hook-badge dim">#{r.taskId ?? r.id}</span>
+                    {r.status && <span className="hook-badge dim">{TASK_STATUS_LABEL[r.status] || r.status}</span>}
+                  </div>
+                  <div className="adhoc-archive-row-meta">
+                    <span>原实例：{r.instanceName || (r.instanceId ? `#${r.instanceId}` : '—')}</span>
+                    <span>session：{r.sessionId ? <code>{r.sessionId}</code> : '无'}</span>
+                    <span>归档时间：{fmtTime(r.archivedAt)}</span>
+                    <span>对话数：{r.chatCount ?? 0}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {selected && (
+              <div className="adhoc-archive-detail">
+                <div className="adhoc-archive-detail-row">
+                  <span className="adhoc-archive-detail-label">sessionId</span>
+                  <code data-archive-session>{selected.sessionId || '无'}</code>
+                </div>
+                <div className="adhoc-archive-detail-row">
+                  <span className="adhoc-archive-detail-label">原工作目录</span>
+                  <code data-archive-workdir>{selected.workingDir || '—'}</code>
+                </div>
+                <div className="form-group" style={{ marginTop: 12, marginBottom: 0 }}>
+                  <label className="form-label">选择目标实例 *（读取存档会为该实例切换到该 session 继续任务）</label>
+                  <select className="form-input" data-restore-instance value={targetInstanceId}
+                    onChange={e => { setTargetInstanceId(e.target.value); setSubmitError('') }}>
+                    <option value="">（请选择实例）</option>
+                    {instances.filter(i => i.enabled).map(i => {
+                      const occ = occupied[String(i.id)]
+                      return (
+                        <option key={i.id} value={i.id} disabled={!!occ}>
+                          {occ
+                            ? `🔒 ${i.name || `#${i.id}`}（已被员工 ${occ.label} 独占绑定）`
+                            : `${i.name || `#${i.id}`}${i.claudeModel ? ` (${i.claudeModel})` : ''}`}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+                {submitError && (
+                  <div className="adhoc-restore-error" data-restore-error role="alert">{submitError}</div>
+                )}
+                <div className="surface-actions">
+                  <button type="button" className="btn" onClick={onClose}>取消</button>
+                  <button type="button" className="btn btn-primary" data-restore-submit
+                    disabled={!targetInstanceId || restoring} onClick={restore}>
+                    {restoring ? '读取中…' : '📖 读取存档并继续'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Surface>
   )
 }
 
 // ===== 任务详情（两段步骤条 + Wiki 状态卡 + 对话框 + 只读知识库） =====
 
-function TaskDetail({ taskId, onDeleted, showToast }) {
+function TaskDetail({ taskId, onDeleted, onArchived, showToast }) {
   const confirmAction = useConfirm()
   const [detail, setDetail] = useState(null)
   const [notFound, setNotFound] = useState(false)
+  const [archiving, setArchiving] = useState(false)
   const [chatNonce, setChatNonce] = useState(0)   // 待确认卡答复后让 ChatPanel 立刻重拉，不等轮询
   const [appendNonce, setAppendNonce] = useState(0)   // 追加材料成功后立刻重拉详情（重编译状态即时可见）
   const pollRef = useRef(null)
@@ -274,6 +486,22 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
     if (!res.ok) { const d = await res.json().catch(() => ({})); return showToast(d.error || '删除失败', 'error') }
     showToast('已删除', 'success')
     onDeleted()
+  }
+
+  /** 归档：直接记录当前快照（id/名称/实例/工作目录/session id 等），归档后从默认列表移入存档列表 */
+  async function archive() {
+    if (archiving) return
+    setArchiving(true)
+    try {
+      const res = await fetch(`/api/ad-hoc-tasks/${taskId}/archive`, { method: 'POST' })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) return showToast(d.error || '归档失败', 'error')
+      showToast('已归档，并记录了当前 session', 'success')
+      applyDetail(d)
+      onArchived?.(d)
+    } catch (e) {
+      showToast('归档失败', 'error')
+    } finally { setArchiving(false) }
   }
 
   /** 待确认卡里直接答复：与对话框同一接口（后端 ask 会清 pendingQuestion，并在同一主会话续跑） */
@@ -336,13 +564,14 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
           {detail.instanceName && <span className="hook-badge dim">实例：{detail.instanceName}</span>}
           {detail.running && !ready && <span className="hook-badge" style={{ color: '#3b82f6' }}><span className="spinner" style={{ width: 9, height: 9, marginRight: 5 }} />流水线推进中</span>}
           {ready && <span className="hook-badge" style={{ color: '#16a34a', background: 'rgba(22,163,74,.1)', borderColor: 'rgba(22,163,74,.3)' }}>💬 对话待命</span>}
+          {detail.archived && <span className="hook-badge" style={{ color: '#6b7280', background: 'rgba(107,114,128,.1)', borderColor: 'rgba(107,114,128,.3)' }}>📦 已归档</span>}
           <div style={{ flex: 1 }} />
           <button className="btn" style={{ fontSize: 11, padding: '2px 10px', color: 'var(--error)' }} onClick={remove}>删除任务</button>
         </div>
       </div>
 
       {/* 常驻「待你确认」卡：agent 命中卡点时置顶显示问题原文，答复框就在下面（不是消息流里的一行） */}
-      <PendingQuestionCard detail={detail} onAnswer={answerPending} />
+      {!detail.archived && <PendingQuestionCard detail={detail} onAnswer={answerPending} />}
 
       {/* 两段步骤条 */}
       <div className="card" style={{ marginTop: 14, padding: '16px 20px' }}>
@@ -401,7 +630,7 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
           <div style={{ flex: 1 }} />
           {/* MS4：编译只能由用户点这里触发——绝不会自动开编 */}
           <button className="btn btn-primary" data-build-wiki style={{ fontSize: 12.5, padding: '5px 16px' }}
-            disabled={building || detail.running || wiki.status === 'BUILDING'}
+            disabled={building || detail.running || wiki.status === 'BUILDING' || !!detail.archived}
             onClick={() => buildWiki(false)}>
             {building ? '提交中…' : wiki.status === 'BUILDING' || detail.running ? '编译推进中…' : wikiBtnLabel}
           </button>
@@ -477,11 +706,13 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
       </div>
 
       {/* 对话框：任何阶段都可说话——Wiki 未就绪时本轮不带 Wiki 入口，只带一行阶段说明 */}
-      <ChatPanel taskId={taskId} showToast={showToast} wikiReady={ready} taskStatus={detail.status} chatNonce={chatNonce} />
+      <ChatPanel taskId={taskId} showToast={showToast} wikiReady={ready} taskStatus={detail.status} chatNonce={chatNonce} archived={!!detail.archived} />
 
       {/* 继续补充材料（S1/S2）：追加文档来源 / 聊天记录 / 笔记双框；追加成功后自动重编译 Wiki（S3） */}
-      <AppendSourcesPanel taskId={taskId} disabled={!!detail.running} showToast={showToast}
-        onAppended={() => setAppendNonce(n => n + 1)} />
+      {!detail.archived && (
+        <AppendSourcesPanel taskId={taskId} disabled={!!detail.running} showToast={showToast}
+          onAppended={() => setAppendNonce(n => n + 1)} />
+      )}
 
       {/* 知识库条目（KD1 细粒度权限 + MS3/MS8 手动模式）：无补充表单——添加入口只有上方「继续补充材料」面板
           （含笔记双框），不出现两套添加入口；adhocTaskId 打开手动模式：行勾选 + 「解析 / 抓取所选材料」工具栏
@@ -489,10 +720,42 @@ function TaskDetail({ taskId, onDeleted, showToast }) {
           Wiki 编译推进中暂隐「✕」（避免与编译取材抢同一条目），轮询结束自动恢复。 */}
       <KbPanel kbCode={detail.kbCode} showToast={showToast}
         adhocTaskId={taskId} siteDefault={!!detail.siteCrawl}
-        canAdd={false} canDelete={!detail.running} canReparse canStage={false}
+        canAdd={false} canDelete={!detail.running && !detail.archived} canReparse={!detail.archived} canStage={false}
         panelHint="本任务材料：添加只登记（未执行）；勾选后点「解析 / 抓取所选材料」，失败行可单条「重试」，删除/重解析照常；补充材料请用上方「继续补充材料」面板，删除过的来源重新贴上即可恢复"
         deleteNotice="当前 Wiki 版本仍含该内容，需重新点「编译 LLM Wiki」才生效。"
         onChanged={() => setAppendNonce(n => n + 1)} />
+
+      {/* 页面最下面：归档区。未归档可直接归档（记录当前实例/目录/session 快照）；已归档只读展示快照 */}
+      <div className="card adhoc-archive-panel" data-archive-panel style={{ marginTop: 14, padding: '14px 20px' }}>
+        {detail.archived ? (
+          <div data-archived-info>
+            <div style={{ fontSize: 14, fontWeight: 700 }}>📦 已归档</div>
+            <div className="adhoc-archived-grid">
+              <span>任务 id</span><span>#{detail.id ?? taskId}</span>
+              <span>实例</span><span>{detail.archivedInstanceName || detail.instanceName || (detail.archivedInstanceId ? `#${detail.archivedInstanceId}` : '—')}</span>
+              <span>sessionId</span><span><code>{detail.sessionId || '无'}</code></span>
+              <span>工作目录</span><span><code>{detail.archivedSessionDir || '—'}</code></span>
+              <span>归档时间</span><span>{fmtTime(detail.archivedAt)}</span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 10 }}>
+              已归档，只读；需要继续请到「📦 读取存档」选择实例恢复该 session。
+            </div>
+          </div>
+        ) : (
+          <div className="adhoc-archive-action">
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 700 }}>📦 归档</div>
+              <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 4 }}>
+                任务做完后可归档：记录任务 id、名称、绑定实例、工作目录与当前 Claude Code session 快照，
+                任务从默认列表移入「读取存档」，之后可随时选择实例恢复该 session 继续。
+              </div>
+            </div>
+            <button type="button" className="btn" data-archive-button disabled={archiving} onClick={archive}>
+              {archiving ? '归档中…' : '📦 归档'}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -905,7 +1168,7 @@ const MessageBubble = memo(function MessageBubble({ m, tick }) {
   )
 })
 
-function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatNonce = 0 }) {
+function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatNonce = 0, archived = false }) {
   const [msgs, setMsgs] = useState([])
   const [q, setQ] = useState('')
   const [sending, setSending] = useState(false)
@@ -922,15 +1185,16 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
     .then(r => r.ok ? r.json() : [])
     .then(rows => { setMsgs(prev => mergeMsgs(prev, rows)); setTick(t => t + 1) })
     .catch(() => {})
-  const hasPending = msgs.some(m => m.status === 'PENDING')
+  const hasPending = !archived && msgs.some(m => m.status === 'PENDING')
   useEffect(() => {
     let stopped = false
     const poll = () => { if (!stopped) load() }
     poll()
+    if (archived) return () => { stopped = true }   // 归档只读：加载一次历史即可，不轮询
     const t = setInterval(poll, hasPending ? 2500 : 8000)
     return () => { stopped = true; clearInterval(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taskId, hasPending, chatNonce])
+  }, [taskId, hasPending, chatNonce, archived])
   function handleBodyScroll() {
     const el = bodyRef.current
     if (!el) return
@@ -976,15 +1240,21 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
         {msgs.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '12px 0', textAlign: 'center' }}>（还没有对话 — 例如："某供应商把历史某个接口的字段改了，帮我改一下"）</div>}
         {msgs.map(m => <MessageBubble key={m.id} m={m} tick={m.status === 'PENDING' ? tick : 0} />)}
       </div>
-      <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'flex-end' }}>
-        <textarea ref={inputRef} rows={1} className="form-input" data-chat-input
-          style={{ flex: 1, resize: 'none', overflowY: 'auto', fontFamily: 'inherit' }}
-          placeholder={placeholder}
-          value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => handleComposerKey(e, send, { multiline: true })} />
-        <button className="btn btn-primary" style={{ flexShrink: 0 }} disabled={!q.trim() || sending} onClick={send}>
-          {sending ? '发送中…' : '📤 发送'}
-        </button>
-      </div>
+      {archived ? (
+        <div data-chat-archived style={{ marginTop: 10, padding: '8px 12px', border: '1px solid var(--line)', borderRadius: 8, fontSize: 12.5, color: 'var(--text-dim)', background: 'var(--surface-2)' }}>
+          已归档，对话只读；请通过「读取存档」选择实例恢复后继续
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'flex-end' }}>
+          <textarea ref={inputRef} rows={1} className="form-input" data-chat-input
+            style={{ flex: 1, resize: 'none', overflowY: 'auto', fontFamily: 'inherit' }}
+            placeholder={placeholder}
+            value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => handleComposerKey(e, send, { multiline: true })} />
+          <button className="btn btn-primary" style={{ flexShrink: 0 }} disabled={!q.trim() || sending} onClick={send}>
+            {sending ? '发送中…' : '📤 发送'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

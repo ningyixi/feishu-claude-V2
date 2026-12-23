@@ -44,6 +44,7 @@ class TerminalStartupRecoveryTest {
     void clearRetryBudget() {
         System.clearProperty("terminal.spawnMaxAttempts");
         System.clearProperty("terminal.spawnRetryBaseMs");
+        System.clearProperty("terminal.resumeOnRestart");
     }
 
     // ===== 1) 配置模型 vs 检测模型 =====
@@ -202,6 +203,98 @@ class TerminalStartupRecoveryTest {
         assertTrue(s.launched.get(0).contains("--resume"));
         assertEquals("sid-resume", s.getClaudeSessionId(), "resume 存活时不得清空 sessionID");
         assertTrue(s.isAlive());
+        s.destroy();
+    }
+
+    // ===== 12-23-adhoc-archive：strictResume 严格恢复（失败即报错，绝不回退全新会话） =====
+
+    @Test
+    void strictResumeEarlyExitThrowsAndNeverFallsBackToFresh() {
+        TestSession s = new TestSession("", cmd -> new FakeProcess(false, 1, "resume failed", false));
+        s.setStrictResume(true);
+        s.inheritSessionId("sid-resume");
+
+        IOException ex = assertThrows(IOException.class, s::start);
+
+        String msg = ex.getMessage() == null ? "" : ex.getMessage();
+        assertTrue(msg.contains("恢复会话失败"), "严格恢复失败应给出可读错误: " + msg);
+        assertTrue(msg.contains("sid-resume"), msg);
+        assertEquals(1, s.launched.size(), "只应 launch resume 一次，绝不回退全新启动");
+        assertTrue(s.launched.get(0).contains("--resume"));
+        assertFalse(s.isAlive());
+        assertEquals("sid-resume", s.getClaudeSessionId(), "严格恢复失败不得清空 sessionID");
+        assertEquals(msg, s.getLastStartFailure(), "lastStartFailure 应保留可读失败原因");
+    }
+
+    @Test
+    void strictResumeSpawnIOExceptionThrowsAndNeverFallsBackToFresh() {
+        TestSession s = new TestSession("", cmd -> {
+            if (cmd.contains("--resume")) throw new IOException("spawn resume failed");
+            return new FakeProcess(true, 0, "", false);
+        });
+        s.setStrictResume(true);
+        s.inheritSessionId("sid-resume");
+
+        IOException ex = assertThrows(IOException.class, s::start);
+
+        String msg = ex.getMessage() == null ? "" : ex.getMessage();
+        assertTrue(msg.contains("恢复会话失败"), "严格恢复 spawn 异常应给出可读错误: " + msg);
+        assertTrue(msg.contains("spawn resume failed"), msg);
+        assertEquals(1, s.launched.size(), "只应 launch resume 一次，绝不回退全新启动");
+        assertTrue(s.launched.get(0).contains("--resume"));
+        assertFalse(s.isAlive());
+        assertEquals("sid-resume", s.getClaudeSessionId(), "spawn 失败不得清空 sessionID");
+    }
+
+    @Test
+    void strictResumeIgnoresResumeOnRestartDisabled() {
+        System.setProperty("terminal.resumeOnRestart", "false");
+        TestSession s = new TestSession("", cmd -> new FakeProcess(true, 0, "", false));
+        s.setStrictResume(true);
+        s.inheritSessionId("sid-strict");
+
+        assertDoesNotThrow(s::start);
+
+        assertEquals(1, s.launched.size());
+        assertTrue(s.launched.get(0).contains("--resume"),
+                "严格恢复不受 terminal.resumeOnRestart=false 影响，必须 --resume 而不是静默全新会话");
+        assertTrue(s.launched.get(0).contains("sid-strict"), s.launched.get(0).toString());
+        s.destroy();
+    }
+
+    @Test
+    void nonStrictResumeHonorsResumeOnRestartDisabled() {
+        System.setProperty("terminal.resumeOnRestart", "false");
+        TestSession s = new TestSession("", cmd -> new FakeProcess(true, 0, "", false));
+        s.inheritSessionId("sid-strict");
+
+        assertDoesNotThrow(s::start);
+
+        assertEquals(1, s.launched.size());
+        assertFalse(s.launched.get(0).contains("--resume"),
+                "非严格模式下 terminal.resumeOnRestart=false 仍应走全新启动");
+        s.destroy();
+    }
+
+    @Test
+    void strictResumeReaderExitBeforeInitKeepsSessionId() throws Exception {
+        FakeProcess[] proc = new FakeProcess[1];
+        TestSession s = new TestSession("", cmd -> {
+            proc[0] = new FakeProcess(true, 0, "", false);
+            return proc[0];
+        });
+        s.setStrictResume(true);
+        s.inheritSessionId("sid-resume");
+
+        assertDoesNotThrow(s::start);
+        // resume 进程在 init 事件前退出（stdout EOF，reader 线程走 finally 分支）
+        proc[0].stdoutWriter.close();
+        long deadline = System.currentTimeMillis() + 3000;
+        while (s.isAlive() && System.currentTimeMillis() < deadline) Thread.sleep(20);
+
+        assertFalse(s.isAlive());
+        assertEquals("sid-resume", s.getClaudeSessionId(),
+                "strictResume 下 reader 在 init 前退出也不得清空 sessionID（不能静默变全新会话）");
         s.destroy();
     }
 

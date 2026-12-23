@@ -67,6 +67,12 @@ test('AC1 创建表单：无文档来源输入，只选实例即可创建；请�
   await expect(form.locator('textarea')).toHaveCount(0)   // 文档来源输入已移除
 
   await page.selectOption('select', '2')
+  // 12-23 归档需求：选中实例 2 时该实例存在未归档任务「手动任务」→ 先弹提示窗，关闭后仍可继续创建
+  const warning = page.locator('dialog[open]')
+  await expect(warning).toBeVisible()
+  await expect(warning).toContainText('手动任务')
+  await warning.locator('.surface-close').click()
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
   await submit.click()
   await page.waitForTimeout(600)
   const create = writes.find(w => w.path === '/api/ad-hoc-tasks' && w.method === 'POST')
