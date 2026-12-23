@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "核对新增列类型、长度与归一"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对异步写回与构建部署纪律"}
+{"file": ".trellis/spec/frontend/floating-ui.md", "reason": "核对弹窗可关闭、错误保留与可访问性"}
