@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "全功能消息注入与 Windows 子进程参数约定"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "登录卡点提示与错误分级约定"}

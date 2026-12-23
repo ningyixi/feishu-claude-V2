@@ -559,10 +559,10 @@ public class TerminalSession {
                 }
             }
 
-            // 组装 NDJSON user 消息（有图片时 content 为块数组）
+            // 组装 NDJSON user 消息（有图片时 content 为块数组）；统一注入 CLI 登录卡点规则（全功能生效）
             final String json;
             try {
-                json = buildUserMessageJson(message, images);
+                json = buildUserMessageJson(CliLoginGuard.appendTo(message), images);
             } catch (Exception e) {
                 log.error("[Terminal] 组装消息失败", e);
                 String reply = "❌ 发送失败: " + e.getMessage();
