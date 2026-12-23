@@ -912,6 +912,9 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
   const [tick, setTick] = useState(0)   // 每次轮询 +1：只喂给 PENDING 行刷新"已运行"时长，终态气泡不受影响
   const bodyRef = useRef(null)
   const inputRef = useRef(null)
+  // 是否粘在底部（用 ref 避免滚动时 setState 重渲染）；上滚看历史后轮询/新消息不得把用户拉回底部
+  const stickRef = useRef(true)
+  const STICK_THRESHOLD = 32
   // X1：多行 composer 自适应高度（1 行起，约 6 行封顶内部滚动；发送清空后自动收回单行）
   useEffect(() => { autoGrow(inputRef.current) }, [q])
 
@@ -928,9 +931,15 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
     return () => { stopped = true; clearInterval(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId, hasPending, chatNonce])
+  function handleBodyScroll() {
+    const el = bodyRef.current
+    if (!el) return
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD
+  }
   useEffect(() => {
-    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
-  }, [msgs.length, msgs[msgs.length - 1]?.text?.length])
+    if (!stickRef.current || !bodyRef.current) return
+    bodyRef.current.scrollTop = bodyRef.current.scrollHeight
+  }, [msgs.length, msgs[msgs.length - 1]?.text?.length, tick])
 
   async function send() {
     if (!q.trim() || sending) return
@@ -942,6 +951,8 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
     const d = await res.json().catch(() => ({}))
     setSending(false)
     if (!res.ok) return showToast(d.error || '发送失败', 'error')
+    stickRef.current = true
+    if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
     setQ('')
     load()
   }
@@ -961,7 +972,7 @@ function ChatPanel({ taskId, showToast, wikiReady = true, taskStatus = '', chatN
             : `现在就能说，不用等流水线——流水线仍在「${TASK_STATUS_LABEL[taskStatus] || taskStatus || '推进中'}」，本轮不带 Wiki 入口，需要引用文档请直接给路径。与飞书私聊同一会话上下文，实例空闲立即回答，正忙时排队、忙完即答。`}
         </span>
       </div>
-      <div ref={bodyRef} data-chat-body className="adhoc-chat-body">
+      <div ref={bodyRef} data-chat-body className="adhoc-chat-body" onScroll={handleBodyScroll}>
         {msgs.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '12px 0', textAlign: 'center' }}>（还没有对话 — 例如："某供应商把历史某个接口的字段改了，帮我改一下"）</div>}
         {msgs.map(m => <MessageBubble key={m.id} m={m} tick={m.status === 'PENDING' ? tick : 0} />)}
       </div>
