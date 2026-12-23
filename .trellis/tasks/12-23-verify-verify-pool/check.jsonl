@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端质量检查"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "数据库字段与 MySQL 容量检查"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端构建与浏览器回归检查"}
