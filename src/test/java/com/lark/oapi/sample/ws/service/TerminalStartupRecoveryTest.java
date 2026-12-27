@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -15,6 +16,8 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -337,6 +340,120 @@ class TerminalStartupRecoveryTest {
         s.destroy();
     }
 
+    // ===== 4) 12-27 CLI 自动更新窗口：扩大重试预算 + Windows 命令解析回退 + 可读错误 =====
+
+    @Test
+    void transientMissingCommandIOPExceptionRetriesThenSucceeds() {
+        int[] calls = {0};
+        TestSession s = new TestSession("", cmd -> {
+            if (++calls[0] <= 2) throw new IOException(TerminalSession.UNRESOLVED_CLAUDE_COMMAND_MESSAGE);
+            return new FakeProcess(true, 0, "", false);
+        });
+
+        assertDoesNotThrow(s::start, "CLI 命令短暂不可用恢复后应在重试预算内成功启动");
+
+        assertEquals(3, s.launched.size(), "前两次解析/启动 IOException 后第 3 次成功");
+        assertTrue(s.isAlive());
+        s.destroy();
+    }
+
+    @Test
+    void windowsUnresolvedCommandThrowsReadableErrorNotCreateProcess() {
+        int[] buildCalls = {0};
+        WindowsStubSession s = new WindowsStubSession("", cmd -> new FakeProcess(true, 0, "", false), true);
+        s.resolveResult = null;
+        s.onBuildCommand = () -> buildCalls[0]++;
+
+        IOException ex = assertThrows(IOException.class, s::start);
+
+        String msg = ex.getMessage() == null ? "" : ex.getMessage();
+        assertTrue(msg.contains("自动更新"), "未找到 claude 应提示可能正在自动更新: " + msg);
+        assertFalse(msg.contains("CreateProcess"), "不得暴露裸 CreateProcess error=2: " + msg);
+        assertFalse(msg.contains("Cannot run program"), msg);
+        assertTrue(s.launched.isEmpty(), "解析不到命令时不得调用 ProcessBuilder 启动裸 claude");
+        assertEquals(3, buildCalls[0], "未找到命令也应在重试预算内继续重试（测试预算 3 次）");
+        assertFalse(s.isAlive());
+        assertTrue(s.getLastStartFailure().contains("自动更新"), "lastStartFailure 应保留可读原因");
+    }
+
+    @Test
+    void windowsTransientlyUnresolvedCommandRetriesThenStarts() {
+        WindowsStubSession s = new WindowsStubSession("", cmd -> new FakeProcess(true, 0, "", false), true);
+        s.resolveResult = null;
+        s.resolveSequence = new String[]{null, "C:\\Users\\test\\AppData\\Roaming\\npm\\claude.cmd"};
+
+        assertDoesNotThrow(s::start, "命令短暂缺失后恢复应重试成功");
+
+        assertEquals(1, s.launched.size(), "恢复后只启动一次");
+        List<String> launchedCmd = s.launched.get(0);
+        assertEquals(List.of("cmd.exe", "/c", "C:\\Users\\test\\AppData\\Roaming\\npm\\claude.cmd"),
+                launchedCmd.subList(0, 3), "Windows 下 .cmd 必须经 cmd.exe /c 包装");
+        assertTrue(s.isAlive());
+        s.destroy();
+    }
+
+    @Test
+    void windowsResolvedCmdWrapsWithCmdExe() throws Exception {
+        WindowsStubSession s = new WindowsStubSession("", cmd -> new FakeProcess(true, 0, "", false), true);
+        s.resolveResult = "C:\\Users\\test\\AppData\\Roaming\\npm\\claude.cmd";
+
+        List<String> cmd = s.buildCommand();
+
+        assertEquals("cmd.exe", cmd.get(0));
+        assertEquals("/c", cmd.get(1));
+        assertEquals("C:\\Users\\test\\AppData\\Roaming\\npm\\claude.cmd", cmd.get(2));
+    }
+
+    @Test
+    void resolveCommandInScansPathThenFallbackNpmDirs(@TempDir Path tempDir) throws Exception {
+        Path pathDir = Files.createDirectories(tempDir.resolve("path"));
+        Path fallbackDir = Files.createDirectories(tempDir.resolve("npm"));
+
+        // PATH 里没有 claude，但回退目录（%APPDATA%\npm）有 → 应找到
+        Path fallbackCmd = Files.createFile(fallbackDir.resolve("claude.cmd"));
+        assertEquals(fallbackCmd.toAbsolutePath().toString(),
+                TerminalSession.resolveCommandIn("claude", pathDir.toString(),
+                        List.of(fallbackDir.toString()), true),
+                "PATH 无 npm 目录时应回退查找全局 npm 目录");
+
+        // 完全不存在 → 返回 null（不再回退裸命令名）
+        assertNull(TerminalSession.resolveCommandIn("claude", pathDir.toString(),
+                List.of(tempDir.resolve("missing").toString()), true),
+                "Windows 下找不到命令必须返回 null");
+
+        // PATH 优先于回退目录
+        Path pathExe = Files.createFile(pathDir.resolve("claude.exe"));
+        assertEquals(pathExe.toAbsolutePath().toString(),
+                TerminalSession.resolveCommandIn("claude", pathDir.toString(),
+                        List.of(fallbackDir.toString()), true),
+                "PATH 中已存在时应优先返回 PATH 解析结果");
+
+        // 非 Windows 原样返回命令名
+        assertEquals("claude", TerminalSession.resolveCommandIn("claude", null, List.of(), false));
+    }
+
+    @Test
+    void defaultSpawnRetryBudgetCoversCliUpdateWindow() throws Exception {
+        java.lang.reflect.Field attemptsField = TerminalSession.class.getDeclaredField("DEFAULT_SPAWN_MAX_ATTEMPTS");
+        attemptsField.setAccessible(true);
+        int attempts = attemptsField.getInt(null);
+        java.lang.reflect.Field baseField = TerminalSession.class.getDeclaredField("DEFAULT_SPAWN_RETRY_BASE_MS");
+        baseField.setAccessible(true);
+        long base = baseField.getLong(null);
+        java.lang.reflect.Field maxField = TerminalSession.class.getDeclaredField("SPAWN_RETRY_MAX_DELAY_MS");
+        maxField.setAccessible(true);
+        long maxDelay = maxField.getLong(null);
+
+        assertTrue(attempts >= 7, "默认重试次数应 ≥7，实际 " + attempts);
+        long totalWait = 0;
+        long delay = base;
+        for (int i = 1; i < attempts; i++) {
+            totalWait += delay;
+            delay = Math.min(delay * 2, maxDelay);
+        }
+        assertTrue(totalWait >= 20_000L, "默认退避总时长应覆盖 ≥20s 更新窗口，实际 " + totalWait + "ms");
+    }
+
     // ===== 测试替身 =====
 
     @FunctionalInterface
@@ -357,6 +474,46 @@ class TerminalStartupRecoveryTest {
         @Override
         List<String> buildCommand() {
             return new ArrayList<>(List.of("fake-claude"));
+        }
+
+        @Override
+        Process launchProcess(List<String> command) throws IOException {
+            launched.add(List.copyOf(command));
+            return launcher.launch(command);
+        }
+    }
+
+    /** 可模拟 Windows 环境与命令解析结果的会话（不依赖真实 os.name/PATH/APPDATA） */
+    static final class WindowsStubSession extends TerminalSession {
+        final List<List<String>> launched = new CopyOnWriteArrayList<>();
+        private final Launcher launcher;
+        private final boolean windows;
+        volatile String resolveResult;
+        volatile String[] resolveSequence;
+        private int resolveCalls;
+        volatile Runnable onBuildCommand;
+
+        WindowsStubSession(String model, Launcher launcher, boolean windows) {
+            super("test-session-win", "", model);
+            this.launcher = launcher;
+            this.windows = windows;
+        }
+
+        @Override
+        boolean isWindows() { return windows; }
+
+        @Override
+        String resolveCommand(String command) {
+            if (resolveSequence != null && resolveCalls < resolveSequence.length) {
+                return resolveSequence[resolveCalls++];
+            }
+            return resolveResult;
+        }
+
+        @Override
+        List<String> buildCommand() throws IOException {
+            if (onBuildCommand != null) onBuildCommand.run();
+            return super.buildCommand();
         }
 
         @Override

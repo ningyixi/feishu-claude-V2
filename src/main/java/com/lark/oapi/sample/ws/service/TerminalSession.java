@@ -50,12 +50,15 @@ public class TerminalSession {
     /** --resume 启动后的存活确认窗口：会话不存在/损坏时 CLI 会立刻退出 */
     private static final long RESUME_LIVENESS_MS = 1500L;
     /**
-     * 全新启动即退的重试预算：默认 5 次、指数退避（0.5s/1s/2s/4s ≈ 7.5s），
-     * 覆盖 Claude CLI 自更新替换可执行文件的短暂窗口；可用系统属性 terminal.spawnMaxAttempts / terminal.spawnRetryBaseMs 调整。
+     * 全新启动即退的重试预算：默认 7 次、指数退避（0.5s/1s/2s/4s/8s/8s ≈ 23.5s），
+     * 覆盖 Claude CLI 自更新/npm 重装替换可执行文件的空窗（常见 10–25s）；可用系统属性
+     * terminal.spawnMaxAttempts / terminal.spawnRetryBaseMs 调整。
      */
-    private static final int DEFAULT_SPAWN_MAX_ATTEMPTS = 5;
+    private static final int DEFAULT_SPAWN_MAX_ATTEMPTS = 7;
     private static final long DEFAULT_SPAWN_RETRY_BASE_MS = 500L;
     private static final long SPAWN_RETRY_MAX_DELAY_MS = 8_000L;
+    /** Windows 下解析不到 claude 可执行文件时的可读错误（由 start() 重试循环继续退避重试） */
+    static final String UNRESOLVED_CLAUDE_COMMAND_MESSAGE = "找不到 claude 命令（可能正在自动更新，请稍后重试）";
 
     private static int spawnMaxAttempts() {
         return Math.max(1, Integer.getInteger("terminal.spawnMaxAttempts", DEFAULT_SPAWN_MAX_ATTEMPTS));
@@ -780,12 +783,18 @@ public class TerminalSession {
         }
     }
 
-    List<String> buildCommand() {
+    List<String> buildCommand() throws IOException {
         List<String> cmd = new ArrayList<>();
-        String os = System.getProperty("os.name", "").toLowerCase();
+        boolean windows = isWindows();
         String resolved = resolveCommand("claude");
+        if (windows && resolved == null) {
+            // Windows 下绝不把裸 "claude" 交给 ProcessBuilder（CreateProcess error=2 不可读且无法区分更新窗口），
+            // 抛出可读 IOException（含“自动更新”提示）由 start() 重试循环继续退避重试。
+            log.warn("[Terminal] {}", UNRESOLVED_CLAUDE_COMMAND_MESSAGE);
+            throw new IOException(UNRESOLVED_CLAUDE_COMMAND_MESSAGE);
+        }
 
-        if (os.contains("win") && resolved != null
+        if (windows && resolved != null
                 && (resolved.endsWith(".cmd") || resolved.endsWith(".bat"))) {
             cmd.add("cmd.exe");
             cmd.add("/c");
@@ -815,23 +824,67 @@ public class TerminalSession {
         return cmd;
     }
 
-    private String resolveCommand(String command) {
-        String os = System.getProperty("os.name", "").toLowerCase();
-        if (os.contains("win")) {
-            String path = System.getenv("PATH");
-            if (path == null) return command;
-            for (String dir : path.split(";")) {
-                if (dir.isBlank()) continue;
-                for (String ext : new String[]{".exe", ".cmd", ".bat"}) {
-                    File f = new File(dir, command + ext);
-                    if (f.exists()) {
-                        log.info("[Terminal] 解析命令路径: {} -> {}", command, f.getAbsolutePath());
-                        return f.getAbsolutePath();
-                    }
+    /** 当前是否 Windows（包级可见，供测试覆写模拟 Windows 行为） */
+    boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase().contains("win");
+    }
+
+    /** 解析命令绝对路径；Windows 下找不到返回 null（非 Windows 原样返回命令名） */
+    String resolveCommand(String command) {
+        boolean windows = isWindows();
+        String path = System.getenv("PATH");
+        List<String> fallbackDirs = windows ? windowsNpmFallbackDirs() : List.of();
+        String resolved = resolveCommandIn(command, path, fallbackDirs, windows);
+        if (windows && resolved != null) {
+            log.info("[Terminal] 解析命令路径: {} -> {}", command, resolved);
+        }
+        return resolved;
+    }
+
+    /**
+     * 纯查找逻辑（可单测）：Windows 下依次扫描 PATH 目录与回退目录（全局 npm 目录），
+     * 扩展名 .exe/.cmd/.bat；都找不到返回 null。非 Windows 原样返回命令名。
+     */
+    static String resolveCommandIn(String command, String pathEnv, List<String> fallbackDirs, boolean windows) {
+        if (!windows) return command;
+        java.util.Set<String> dirs = new java.util.LinkedHashSet<>();
+        if (pathEnv != null) {
+            for (String dir : pathEnv.split(";")) {
+                if (!dir.isBlank()) dirs.add(dir);
+            }
+        }
+        if (fallbackDirs != null) {
+            for (String dir : fallbackDirs) {
+                if (dir != null && !dir.isBlank()) dirs.add(dir);
+            }
+        }
+        for (String dir : dirs) {
+            for (String ext : new String[]{".exe", ".cmd", ".bat"}) {
+                File f = new File(dir, command + ext);
+                if (f.exists()) {
+                    return f.getAbsolutePath();
                 }
             }
         }
-        return command;
+        return null;
+    }
+
+    /** 全局 npm 常见安装目录（PATH 遗漏时兜底）：%APPDATA%\npm、%USERPROFILE%\AppData\Roaming\npm、%LOCALAPPDATA%\npm */
+    static List<String> windowsNpmFallbackDirs() {
+        List<String> dirs = new ArrayList<>();
+        String appData = System.getenv("APPDATA");
+        if (appData != null && !appData.isBlank()) {
+            dirs.add(appData + File.separator + "npm");
+        }
+        String userProfile = System.getenv("USERPROFILE");
+        if (userProfile != null && !userProfile.isBlank()) {
+            dirs.add(userProfile + File.separator + "AppData" + File.separator + "Roaming" + File.separator + "npm");
+        }
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            dirs.add(localAppData + File.separator + "npm");
+        }
+        return dirs;
     }
 
     // ===== 内部：stdout 事件读取循环 =====
