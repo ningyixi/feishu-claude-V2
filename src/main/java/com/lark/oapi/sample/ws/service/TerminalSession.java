@@ -719,6 +719,9 @@ public class TerminalSession {
             currentTurn = turn;
             activityPhase = ActivityPhase.THINKING;
             currentToolName = null;
+            // 新一轮派发即重置看门狗计时基准：常驻进程空闲 > NO_EVENT_IDLE_MS 后 lastEventTime 是上一轮的旧值，
+            // 不重置会导致本轮第一次看门狗检查（发消息后 ≤10s）就误判「stdout 静默 120s」并强杀健康进程。
+            lastEventTime = System.currentTimeMillis();
             try {
                 if (notifyStart) turn.listener.onTurnStart();
                 writer.write(json);
@@ -1096,8 +1099,12 @@ public class TerminalSession {
     // ===== 内部：看门狗（仅兜底进程卡死/失控） =====
 
     private void checkWatchdog(Turn turn) {
+        checkWatchdog(turn, System.currentTimeMillis());
+    }
+
+    /** 包级可见（now 可注入供单测验证边界）：看门狗检查本体 */
+    void checkWatchdog(Turn turn, long now) {
         if (turn.future.isDone()) return;
-        long now = System.currentTimeMillis();
 
         if (now - turn.startTime > HARD_TURN_TIMEOUT_MS) {
             log.error("[Terminal] 硬上限超时 ({}min)，强制终止并重启进程", HARD_TURN_TIMEOUT_MS / 60_000);
@@ -1111,14 +1118,16 @@ public class TerminalSession {
         for (ToolStep s : turn.toolSteps) {
             if (s.status == ToolStep.Status.RUNNING) { toolRunning = true; break; }
         }
-        if (!toolRunning && now - lastEventTime > NO_EVENT_IDLE_MS) {
+        // 空闲判定基准必须同时包含本轮开始时间：上一轮遗留的旧 lastEventTime 绝不允许误杀本轮
+        long lastActivity = Math.max(lastEventTime, turn.startTime);
+        if (!toolRunning && now - lastActivity > NO_EVENT_IDLE_MS) {
             log.error("[Terminal] stdout 静默 {}s 且无工具在执行，判定进程卡死，终止并重启", NO_EVENT_IDLE_MS / 1000);
             String partial = turn.answerText.toString();
             turn.listener.onTurnError("⏰ Claude 无响应，可能进程卡住", false);
             turn.future.complete(errorResult(turn,
                     partial.isBlank() ? "⏰ Claude 无响应，已重启终端，请重试" : partial, false));
             restartProcess();
-        } else if (toolRunning && now - lastEventTime > NO_EVENT_IDLE_MS) {
+        } else if (toolRunning && now - lastActivity > NO_EVENT_IDLE_MS) {
             log.debug("[Terminal] stdout 静默但有工具在执行，豁免空闲判定");
         }
     }
