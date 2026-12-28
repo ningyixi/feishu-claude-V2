@@ -566,6 +566,11 @@ function TaskDetail({ taskId, onDeleted, onArchived, showToast }) {
           {ready && <span className="hook-badge" style={{ color: '#16a34a', background: 'rgba(22,163,74,.1)', borderColor: 'rgba(22,163,74,.3)' }}>💬 对话待命</span>}
           {detail.archived && <span className="hook-badge" style={{ color: '#6b7280', background: 'rgba(107,114,128,.1)', borderColor: 'rgba(107,114,128,.3)' }}>📦 已归档</span>}
           <div style={{ flex: 1 }} />
+          {!detail.archived && (
+            <button type="button" className="btn" data-archive-button-top disabled={archiving} onClick={archive}>
+              {archiving ? '归档中…' : '📦 归档'}
+            </button>
+          )}
           <button className="btn" style={{ fontSize: 11, padding: '2px 10px', color: 'var(--error)' }} onClick={remove}>删除任务</button>
         </div>
       </div>

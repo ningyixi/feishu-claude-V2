@@ -67,6 +67,14 @@ test('AC2 任务详情底部有「📦 归档」：点击直接 POST /archive，
   })
 
   await page.goto('/ad-hoc?task=2')
+  // 头部归档按钮：未归档任务打开详情首屏即可见（无需滚动），文案含「归档」
+  const topBtn = page.locator('[data-archive-button-top]')
+  await expect(topBtn).toBeVisible({ timeout: 30_000 })
+  await expect(topBtn).toContainText('归档')
+  const topBox = await topBtn.boundingBox()
+  const viewport = page.viewportSize()
+  expect(topBox && topBox.y >= 0 && topBox.y < viewport.height, '头部归档按钮应在首屏视口内').toBe(true)
+
   const btn = page.locator('[data-archive-button]')
   await expect(btn).toBeVisible({ timeout: 30_000 })
   await expect(btn).toContainText('归档')
@@ -284,6 +292,7 @@ test('已归档详情只读：展示归档快照，隐藏补充材料与归档�
   await expect(info).toContainText('2026-12-23 10:00:00')
 
   await expect(page.locator('[data-archive-button]')).toHaveCount(0)
+  await expect(page.locator('[data-archive-button-top]')).toHaveCount(0)
   await expect(page.locator('[data-append-sources]')).toHaveCount(0)
   await expect(page.locator('[data-build-wiki]')).toBeDisabled()
 
