@@ -677,10 +677,22 @@ public class SupplierKbService {
         }
     }
 
+    /** 12-29：存量 url 条目若实为飞书项目工作项详情链接，解析前归一为 meego_story（兼容旧规则下已 FAILED 的条目） */
+    static String normalizeStoredType(String type, String source) {
+        if ("url".equals(type) && MeegleCli.parseStoryRef(source) != null) return "meego_story";
+        return type;
+    }
+
     private void parseNow(Long id) {
         SupplierKbEntry e = repo.findById(id).orElse(null);
         if (e == null) return;
         if (isSiteCrawl(e)) { crawlNow(id); return; }
+        // 12-29：存量条目类型可能误判为 url（旧规则只认 /story/detail/）；解析前按新规则归一为 meego_story，随 PARSING 一起落库
+        String normalizedType = normalizeStoredType(e.getType(), e.getSource());
+        if (!normalizedType.equals(e.getType())) {
+            log.info("[SupplierKb] 存量条目类型归一: id={}, {} -> {}", id, e.getType(), normalizedType);
+            e.setType(normalizedType);
+        }
         e.setStatus("PARSING");
         repo.save(e);
         try {
@@ -706,7 +718,7 @@ public class SupplierKbService {
                 }
             } else if ("meego_story".equals(e.getType())) {   // 12-02-story：拉 story 详情入库；登录卡点走同一文案分级
                 MeegleCli.StoryRef ref = MeegleCli.parseStoryRef(e.getSource());
-                if (ref == null) throw new IOException("不是可识别的飞书项目 story 详情链接（project.feishu.cn/<空间>/story/detail/<id>）: " + e.getSource());
+                if (ref == null) throw new IOException("不是可识别的飞书项目工作项详情链接（project.feishu.cn/<空间>/<工作项类型>/detail/<id>）: " + e.getSource());
                 MeegleCli.StoryDoc d = MeegleCli.fetchStory(ref);
                 if (!"OK".equals(d.kind())) throw new IOException(d.markdown().isBlank() ? d.title() : d.markdown());
                 md = DocParser.header("来源飞书项目story", e.getSource()) + DocParser.chunk(d.markdown().strip() + "\n");

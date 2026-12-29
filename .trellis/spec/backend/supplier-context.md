@@ -16,6 +16,8 @@ Material stages: all/analysis/probe/codegen/archive. Nodes additionally accept a
 
 Skill/spec entry files are read on the service host; URL references resolve only through already parsed entries in the same supplier KB. Codegen requires company spec, integration skills, prompt skill, meeting/config preparation, completed probe evidence and an existing target Trellis workflow. Task metadata and immutable snapshots are created under `.trellis/tasks/supplier-<jobId>`; existing PRDs remain intact. JSONL keeps human context references while replacing generated snapshot references.
 
+Meegle/Feishu Project work item links are recognized by `MeegleCli.parseStoryRef` as `https://project.feishu.cn/<space>/<work-item-type>/detail/<digits>` (work-item type segment is not limited to `story`; query ignored), classified as `meego_story` and fetched with `meegle workitem get --work-item-id <id> --project-key <space> --fields _all`. Legacy KB entries stored as `url` whose source matches this pattern are normalized to `meego_story` in `SupplierKbService.parseNow` before parsing, so reparse succeeds.
+
 Re-running a node via `runNode` is incremental: it never clears previously captured `toolEvidence` (new qualifying events append under the existing 500000/1000000-character limits), and when the node already has a non-blank artifact the dispatched prompt appends a `## 该节点现有工件` section so the instance modifies the existing artifact per instruction instead of regenerating from scratch. First runs with a blank artifact omit that section; the 400000-character prompt limit still applies after appending.
 
 `generateCodegenPrompt` contracts:

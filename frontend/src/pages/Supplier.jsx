@@ -905,7 +905,7 @@ function CodegenPrepCard({ job, reload, showToast }) {
 const KB_TYPES = {
   url: { icon: '🔗', label: '文档链接', ph: 'https://docs.supplier.com/api（入库后点「解析」抓取转 MD）' },
   feishu_doc: { icon: '📄', label: '需求文档(飞书)', ph: 'https://xxx.feishu.cn/docx/… 或 /wiki/…（入库后点「解析」，lark-cli 拉正文；未登录给登录指引）' },
-  meego_story: { icon: '📌', label: '需求story(项目)', ph: 'https://project.feishu.cn/<空间>/story/detail/<id>（解析拉需求描述；此后每轮动作摘要自动发进 story 评论区）' },
+  meego_story: { icon: '📌', label: '需求story(项目)', ph: 'https://project.feishu.cn/<空间>/<工作项类型>/detail/<id>（解析拉工作项描述；此后每轮动作摘要自动发进评论区）' },
   pdf: { icon: '📕', label: '本地 PDF', ph: 'D:\\docs\\supplier-api.pdf（入库后点「解析」提取转 MD）' },
   html: { icon: '🌐', label: '本地 HTML', ph: 'D:\\supplier-docs\\DIRS\\OTA Default Interface (1).html（入库后点「解析」转 MD；路径可含空格/括号）' },
   md: { icon: '📃', label: '本地 MD', ph: 'D:\\docs\\api.md（已是 Markdown，入库即产物，无需解析）' },

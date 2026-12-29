@@ -847,7 +847,7 @@ function AppendSourcesPanel({ taskId, disabled, showToast, onAppended }) {
         <div className="form-group" style={{ margin: 0 }}>
           <label className="form-label">需求文档（飞书文档 / 飞书项目 story 链接，自动识别：docx·wiki 拉正文，story 拉需求描述并作为每轮动作评论的回写目标）</label>
           <input className="form-input" data-append-feishu-doc type="url"
-            placeholder="https://xxx.feishu.cn/docx/… 或 https://project.feishu.cn/dida/story/detail/…"
+            placeholder="https://xxx.feishu.cn/docx/… 或 https://project.feishu.cn/<空间>/<工作项类型>/detail/<id>"
             value={feishuDoc} disabled={disabled} onChange={e => setFeishuDoc(e.target.value)} />
           <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 6 }}>
             添加后点「解析」拉取；若 lark-cli / meegle 未登录，条目会给出 <b>lark-cli auth login</b> 或 <b>meegle auth login</b> 指引，登录后点「重新解析」即可。story 入库后，与实例每完成一轮实质动作会自动发进展评论到该 story。

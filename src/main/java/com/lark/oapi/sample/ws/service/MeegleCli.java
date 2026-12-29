@@ -30,7 +30,7 @@ public final class MeegleCli {
 
     // ===== 纯函数 =====
 
-    /** story 详情链接的权威解析：仅 https + host=project.feishu.cn + /<simple>/story/detail/<数字>；query 一律无视 */
+    /** 工作项详情链接的权威解析：仅 https + host=project.feishu.cn + /<空间>/<工作项类型>/detail/<数字>；query 一律无视 */
     public record StoryRef(String simpleName, String workItemId) {}
 
     public static StoryRef parseStoryRef(String url) {
@@ -39,9 +39,10 @@ public final class MeegleCli {
             URI u = new URI(url.strip());
             if (!"https".equalsIgnoreCase(u.getScheme()) || !"project.feishu.cn".equalsIgnoreCase(u.getHost())) return null;
             String path = u.getPath() == null ? "" : u.getPath();
+            // 12-29：工作项类型段不再写死 story——飞书项目自定义工作项（如 supplier）同样是 /<空间>/<类型>/detail/<id>
             java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("^/([a-z0-9][a-z0-9-]*)/story/detail/([0-9]+)/?$").matcher(path);
-            return m.matches() ? new StoryRef(m.group(1), m.group(2)) : null;
+                    .compile("^/([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9_-]*)/detail/([0-9]+)/?$").matcher(path);
+            return m.matches() ? new StoryRef(m.group(1), m.group(3)) : null;
         } catch (Exception e) {
             return null;
         }

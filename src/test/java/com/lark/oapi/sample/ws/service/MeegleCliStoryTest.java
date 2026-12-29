@@ -23,6 +23,10 @@ class MeegleCliStoryTest {
     private static final String USER_RAW_URL =
             "https://project.feishu.cn/dida/story/detail/7189149069?parentUrl=%2Fdida%2FmultiProjectView%2F27JEE4zvR&openScene=4&tabKey=detail";
 
+    // 12-29：自定义工作项类型（supplier）详情链接，ad hoc-18 / 条目 374 实测原始链接
+    private static final String SUPPLIER_RAW_URL =
+            "https://project.feishu.cn/dida/supplier/detail/7210007295?parentUrl=%2Fdida%2FmultiProjectView%2F27JEE4zvR&openScene=2";
+
     // ===== AC1 类型判定：story 详情 → meego_story，且不再误入 feishu_doc =====
 
     @Test
@@ -31,6 +35,30 @@ class MeegleCliStoryTest {
                 "用户给的多参数原始链接必须正确归型");
         assertEquals("meego_story", DocParser.detectSourceType("https://project.feishu.cn/dida/story/detail/123"));
         assertEquals("meego_story", DocParser.detectSourceType("https://project.feishu.cn/other-space/story/detail/42/"));
+    }
+
+    @Test
+    void customWorkItemTypeDetailUrlIsMeegoStory() {
+        // 12-29：/<空间>/<工作项类型>/detail/<id>，类型段不再写死 story
+        assertEquals("meego_story", DocParser.detectSourceType(SUPPLIER_RAW_URL));
+        MeegleCli.StoryRef r = MeegleCli.parseStoryRef(SUPPLIER_RAW_URL);
+        assertNotNull(r);
+        assertEquals("dida", r.simpleName());
+        assertEquals("7210007295", r.workItemId());
+        // 类型段允许连字符/下划线；仍拒绝多级或非法字符路径
+        assertEquals("meego_story", DocParser.detectSourceType("https://project.feishu.cn/dida/tech_req-v2/detail/99/"));
+        assertEquals("url", DocParser.detectSourceType("https://project.feishu.cn/dida/supplier/xx/detail/99"));
+    }
+
+    @Test
+    void legacyUrlStoredEntryNormalizesToMeegoStory() {
+        // 12-29：存量 url 条目（旧规则已判 FAILED）解析前归一，重新解析即可走 meegle
+        assertEquals("meego_story", SupplierKbService.normalizeStoredType("url", SUPPLIER_RAW_URL));
+        assertEquals("meego_story", SupplierKbService.normalizeStoredType("url", USER_RAW_URL));
+        assertEquals("url", SupplierKbService.normalizeStoredType("url", "https://example.com/a/b/detail/1"));
+        assertEquals("feishu_doc", SupplierKbService.normalizeStoredType("feishu_doc", SUPPLIER_RAW_URL),
+                "仅归一存量 url 类型，其它已声明类型保持不变");
+        assertEquals("meego_story", SupplierKbService.normalizeStoredType("meego_story", SUPPLIER_RAW_URL));
     }
 
     @Test
@@ -65,6 +93,8 @@ class MeegleCliStoryTest {
         assertNotNull(q);
         assertEquals("42", q.workItemId());
         assertNull(MeegleCli.parseStoryRef("https://project.feishu.cn//story/detail/42"));
+        assertNull(MeegleCli.parseStoryRef("https://project.feishu.cn//supplier/detail/42"));
+        assertNull(MeegleCli.parseStoryRef("https://project.feishu.cn/dida/supplier/detail/notanumber"));
         assertNull(MeegleCli.parseStoryRef("https://docs.mews.com/dida/story/detail/42"));
         assertNull(MeegleCli.parseStoryRef("not a url"));
     }

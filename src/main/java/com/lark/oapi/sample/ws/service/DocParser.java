@@ -343,7 +343,7 @@ public final class DocParser {
         // 12-02-story：story 专用拦截必须先于域名闸——isFeishuDocUrl 已把 project.feishu.cn 排除在外，
         // 顺序反了这里永远轮不到，用户只能看到泛化域名拒绝而非可执行的「改按 meego_story 解析」提示
         if (MeegleCli.parseStoryRef(url) != null) {
-            throw new IOException("这是飞书项目 story 链接，应按「需求story」(meego_story) 类型解析，lark-cli 读不了工作项: " + url);
+            throw new IOException("这是飞书项目工作项链接，应按「需求story」(meego_story) 类型解析（project.feishu.cn/<空间>/<工作项类型>/detail/<id>），lark-cli 读不了工作项: " + url);
         }
         if (!isFeishuDocUrl(url.strip().toLowerCase())) {
             throw new IOException("仅支持飞书文档链接（https，feishu.cn / larksuite.com 及其子域）: " + url);
