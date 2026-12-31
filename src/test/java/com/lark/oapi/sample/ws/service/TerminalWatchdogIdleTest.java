@@ -14,6 +14,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -79,6 +81,28 @@ class TerminalWatchdogIdleTest {
         steps.add(new ToolStep("tool-" + name, name, "fake", false));   // 默认 Status.RUNNING
     }
 
+    @SuppressWarnings("unchecked")
+    private static void addFinishedTool(Object turn, String name) throws Exception {
+        Field f = turn.getClass().getDeclaredField("toolSteps");
+        f.setAccessible(true);
+        List<ToolStep> steps = (List<ToolStep>) f.get(turn);
+        ToolStep step = new ToolStep("tool-" + name, name, "fake", false);
+        step.markEnd(ToolStep.Status.SUCCESS);
+        steps.add(step);
+    }
+
+    private static void setTurnAllowIdleRetry(Object turn, boolean value) throws Exception {
+        Field f = turn.getClass().getDeclaredField("allowIdleRetry");
+        f.setAccessible(true);
+        f.setBoolean(turn, value);
+    }
+
+    private static void appendAnswerText(Object turn, String text) throws Exception {
+        Field f = turn.getClass().getDeclaredField("answerText");
+        f.setAccessible(true);
+        ((StringBuilder) f.get(turn)).append(text);
+    }
+
     /** 经反射调用包级 checkWatchdog(Turn, long)：now 显式注入，避免真实等待 */
     private static void invokeCheckWatchdog(TerminalSession s, Object turn, long now) throws Exception {
         Class<?> turnClass = Class.forName(TerminalSession.class.getName() + "$Turn");
@@ -90,6 +114,8 @@ class TerminalWatchdogIdleTest {
     /** 测试用会话：不拉起真实 CLI，start() 只记重启次数；假进程始终存活 */
     private static final class NoSpawnSession extends TerminalSession {
         volatile int startCalls;
+        /** 可选：start() 被调用时的回调（用于断言 restart 与 future.complete 的先后顺序） */
+        volatile Runnable onStart;
 
         NoSpawnSession() {
             super("watchdog-idle-test", "", "");
@@ -97,6 +123,8 @@ class TerminalWatchdogIdleTest {
 
         @Override
         public synchronized void start() {
+            Runnable hook = onStart;
+            if (hook != null) hook.run();
             startCalls++;
         }
     }
@@ -122,14 +150,19 @@ class TerminalWatchdogIdleTest {
     /** 记录 onTurnError 消息的监听器 */
     private static final class RecordingListener implements TurnListener {
         final List<String> errors = new CopyOnWriteArrayList<>();
+        final AtomicInteger starts = new AtomicInteger();
         final CountDownLatch started = new CountDownLatch(1);
-        public void onTurnStart() { started.countDown(); }
+        public void onTurnStart() { starts.incrementAndGet(); started.countDown(); }
         public void onThinkingDelta(String d) {}
         public void onTextDelta(String d) {}
         public void onToolStart(ToolStep step) {}
         public void onToolEnd(ToolStep step) {}
         public void onTurnComplete(TurnResult r) {}
         public void onTurnError(String message, boolean aborted) { errors.add(message); }
+    }
+
+    private static String stdinText(TerminalStartupRecoveryTest.FakeProcess p) {
+        return p.stdin.toString(StandardCharsets.UTF_8);
     }
 
     // ===== AC1/AC3：旧 lastEventTime 不得误杀新一轮 =====
@@ -257,6 +290,184 @@ class TerminalWatchdogIdleTest {
             assertFalse(futureOf(turn).isDone(), "工具执行中不得被空闲看门狗误杀");
             assertEquals(0, s.startCalls, "工具执行中不得重启");
             assertTrue(listener.errors.isEmpty());
+        } finally {
+            s.destroy();
+        }
+    }
+
+    // ===== 12-31：首次空闲超时静默重启 + 自动重发一次 =====
+
+    @Test
+    void firstIdleTimeoutWithoutOutputSignalsIdleRetryWithoutError() throws Exception {
+        NoSpawnSession s = fakeSession(new ByteArrayOutputStream());
+        try {
+            RecordingListener listener = new RecordingListener();
+            Object turn = newTurn(listener);
+            setTurnAllowIdleRetry(turn, true);
+            long turnStart = startTimeOf(turn);
+            set(s, "lastEventTime", turnStart);
+
+            AtomicBoolean futureDoneWhenStartCalled = new AtomicBoolean(true);
+            s.onStart = () -> {
+                try { futureDoneWhenStartCalled.set(futureOf(turn).isDone()); }
+                catch (Exception e) { throw new AssertionError(e); }
+            };
+
+            invokeCheckWatchdog(s, turn, turnStart + NO_EVENT_IDLE_MS + 1_000L);
+
+            assertTrue(futureOf(turn).isDone(), "首次空闲超时必须终结本轮以触发 sendMessage 重试");
+            TurnResult r = futureOf(turn).get(1, TimeUnit.SECONDS);
+            assertTrue(r.idleTimeout, "结果必须携带 idleTimeout 重试标记");
+            assertTrue(listener.errors.isEmpty(), "首次空闲超时不得回调 onTurnError");
+            assertEquals(1, s.startCalls, "必须重启进程一次");
+            assertFalse(futureDoneWhenStartCalled.get(),
+                    "restartProcess() 必须在 future.complete() 之前执行，确保新进程已拉起");
+        } finally {
+            s.destroy();
+        }
+    }
+
+    @Test
+    void partialTextOnFirstIdleTimeoutDoesNotAutoRetry() throws Exception {
+        NoSpawnSession s = fakeSession(new ByteArrayOutputStream());
+        try {
+            RecordingListener listener = new RecordingListener();
+            Object turn = newTurn(listener);
+            setTurnAllowIdleRetry(turn, true);
+            appendAnswerText(turn, "已有部分输出");
+            long turnStart = startTimeOf(turn);
+            set(s, "lastEventTime", turnStart);
+
+            invokeCheckWatchdog(s, turn, turnStart + NO_EVENT_IDLE_MS + 1_000L);
+
+            TurnResult r = futureOf(turn).get(1, TimeUnit.SECONDS);
+            assertFalse(r.idleTimeout, "已有部分输出时不得自动重试");
+            assertEquals("已有部分输出", r.text, "应返回已有正文");
+            assertTrue(listener.errors.contains("⏰ Claude 无响应，可能进程卡住"));
+            assertEquals(1, s.startCalls);
+        } finally {
+            s.destroy();
+        }
+    }
+
+    @Test
+    void finishedToolStepOnFirstIdleTimeoutDoesNotAutoRetry() throws Exception {
+        NoSpawnSession s = fakeSession(new ByteArrayOutputStream());
+        try {
+            RecordingListener listener = new RecordingListener();
+            Object turn = newTurn(listener);
+            setTurnAllowIdleRetry(turn, true);
+            addFinishedTool(turn, "Bash");
+            long turnStart = startTimeOf(turn);
+            set(s, "lastEventTime", turnStart);
+
+            invokeCheckWatchdog(s, turn, turnStart + NO_EVENT_IDLE_MS + 1_000L);
+
+            TurnResult r = futureOf(turn).get(1, TimeUnit.SECONDS);
+            assertFalse(r.idleTimeout, "已有工具步骤时不得自动重试");
+            assertEquals("⏰ Claude 无响应，已重启终端，请重试", r.text);
+            assertTrue(listener.errors.contains("⏰ Claude 无响应，可能进程卡住"));
+            assertEquals(1, s.startCalls);
+        } finally {
+            s.destroy();
+        }
+    }
+
+    @Test
+    void sendMessageAutoRetriesOnceAfterIdleTimeoutAndReturnsSecondResult() throws Exception {
+        List<TerminalStartupRecoveryTest.FakeProcess> procs = new CopyOnWriteArrayList<>();
+        TerminalStartupRecoveryTest.TestSession s = new TerminalStartupRecoveryTest.TestSession("", cmd -> {
+            TerminalStartupRecoveryTest.FakeProcess p =
+                    new TerminalStartupRecoveryTest.FakeProcess(true, 0, "", false);
+            procs.add(p);
+            return p;
+        });
+        try {
+            RecordingListener listener = new RecordingListener();
+            AtomicReference<String> reply = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            CountDownLatch done = new CountDownLatch(1);
+            Thread.ofVirtual().name("idle-retry-sender").start(() -> {
+                try { reply.set(s.sendMessage("空闲超时消息", null, listener, "飞书")); }
+                catch (Throwable t) { failure.set(t); }
+                finally { done.countDown(); }
+            });
+
+            assertTrue(listener.started.await(10, TimeUnit.SECONDS), "onTurnStart 应触发");
+            awaitTrue(() -> s.isTurnActive() && !procs.isEmpty()
+                    && stdinText(procs.get(0)).contains("空闲超时消息"), "首条消息应写入进程1");
+            Object turn1 = get(s, "currentTurn");
+            long start1 = startTimeOf(turn1);
+            assertEquals(1, procs.size(), "首次只应启动一个进程");
+
+            // 模拟看门狗判定首次空闲超时：应重启进程并静默重发同一消息
+            invokeCheckWatchdog(s, turn1, start1 + NO_EVENT_IDLE_MS + 1_000L);
+
+            awaitTrue(() -> procs.size() == 2 && stdinText(procs.get(1)).contains("空闲超时消息"),
+                    "重启后应自动把同一消息写入新进程");
+            Object turn2 = get(s, "currentTurn");
+            assertNotNull(turn2, "第二次尝试应处于活跃状态");
+            assertEquals(stdinText(procs.get(0)).strip(), stdinText(procs.get(1)).strip(),
+                    "自动重发的必须是同一条 NDJSON 消息");
+            assertTrue(listener.errors.isEmpty(), "首次重试成功前不得向用户报错: " + listener.errors);
+
+            // 第二次尝试正常返回 result
+            TerminalStartupRecoveryTest.FakeProcess p2 = procs.get(1);
+            String resultLine = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"重试成功\"}\n";
+            p2.stdoutWriter.write(resultLine.getBytes(StandardCharsets.UTF_8));
+            p2.stdoutWriter.flush();
+
+            assertTrue(done.await(10, TimeUnit.SECONDS), "sendMessage 应返回");
+            assertNull(failure.get(), "sendMessage 不应抛异常: " + failure.get());
+            assertEquals("重试成功", reply.get(), "重试成功应正常返回结果");
+            assertEquals(2, procs.size(), "只重启一次");
+            assertEquals(1, listener.starts.get(), "onTurnStart 只应触发一次（自动重发不重复触发）");
+            assertTrue(listener.errors.isEmpty(), "重试成功不得回调 onTurnError: " + listener.errors);
+        } finally {
+            s.destroy();
+        }
+    }
+
+    @Test
+    void secondIdleTimeoutReturnsOriginalErrorText() throws Exception {
+        List<TerminalStartupRecoveryTest.FakeProcess> procs = new CopyOnWriteArrayList<>();
+        TerminalStartupRecoveryTest.TestSession s = new TerminalStartupRecoveryTest.TestSession("", cmd -> {
+            TerminalStartupRecoveryTest.FakeProcess p =
+                    new TerminalStartupRecoveryTest.FakeProcess(true, 0, "", false);
+            procs.add(p);
+            return p;
+        });
+        try {
+            RecordingListener listener = new RecordingListener();
+            AtomicReference<String> reply = new AtomicReference<>();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            CountDownLatch done = new CountDownLatch(1);
+            Thread.ofVirtual().name("idle-retry-twice-sender").start(() -> {
+                try { reply.set(s.sendMessage("空闲超时消息", null, listener, "飞书")); }
+                catch (Throwable t) { failure.set(t); }
+                finally { done.countDown(); }
+            });
+
+            assertTrue(listener.started.await(10, TimeUnit.SECONDS), "onTurnStart 应触发");
+            awaitTrue(() -> s.isTurnActive() && !procs.isEmpty()
+                    && stdinText(procs.get(0)).contains("空闲超时消息"), "首条消息应写入进程1");
+            Object turn1 = get(s, "currentTurn");
+            invokeCheckWatchdog(s, turn1, startTimeOf(turn1) + NO_EVENT_IDLE_MS + 1_000L);
+
+            awaitTrue(() -> procs.size() == 2 && stdinText(procs.get(1)).contains("空闲超时消息"),
+                    "重启后应自动重发到进程2");
+            Object turn2 = get(s, "currentTurn");
+            assertNotNull(turn2);
+            // 第二次仍无输出：不再重试，返回原错误文案
+            invokeCheckWatchdog(s, turn2, startTimeOf(turn2) + NO_EVENT_IDLE_MS + 1_000L);
+
+            assertTrue(done.await(10, TimeUnit.SECONDS), "sendMessage 应返回");
+            assertNull(failure.get(), "sendMessage 不应抛异常: " + failure.get());
+            assertEquals("⏰ Claude 无响应，已重启终端，请重试", reply.get(), "第二次超时应返回原错误文案");
+            assertEquals(3, procs.size(), "两次超时各重启一次（首启 + 重启 + 重试重启）");
+            assertEquals(1, listener.starts.get(), "onTurnStart 只应触发一次");
+            assertEquals(List.of("⏰ Claude 无响应，可能进程卡住"), listener.errors,
+                    "只在第二次仍超时时回调一次 onTurnError");
         } finally {
             s.destroy();
         }

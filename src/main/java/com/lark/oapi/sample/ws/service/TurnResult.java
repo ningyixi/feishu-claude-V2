@@ -16,6 +16,11 @@ public class TurnResult {
     public boolean isError;
     /** 是否被用户中止（/new、/stop） */
     public boolean aborted;
+    /**
+     * 内部重试标记：本轮因空闲超时（无输出/无工具步骤）被看门狗终止并已重启进程，
+     * 由 sendMessage 识别后静默重发同一消息一次；不暴露给用户、不参与序列化。
+     */
+    public boolean idleTimeout;
 
     /** 思考全文（thinking_delta 累积），可为空 */
     public String thinkingText = "";

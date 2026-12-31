@@ -604,73 +604,86 @@ public class TerminalSession {
                     json.substring(0, Math.min(200, json.length())), message != null ? message.length() : 0,
                     images != null ? images.size() : 0);
 
-            final Turn turn = new Turn(listener);
-            turn.generation = generation;
+            // 最多 2 次尝试：首次空闲超时（无输出/无工具步骤）且尚未重试过 → 静默重发同一消息一次
+            for (int attempt = 0; attempt < 2; attempt++) {
+                final Turn turn = new Turn(listener);
+                turn.allowIdleRetry = (attempt == 0);
+                turn.generation = generation;
 
-            // turn 装配 + stdin 写入 与 steer() 的检查+写入 用同一把锁互斥，保证消息顺序
-            Exception writeFailure = attemptWrite(turn, json, true);
-            if (writeFailure instanceof IOException) {
-                // 进程恰在写前退出（如 CLI 自更新/外部强杀）：重启终端并重试写入一次，本轮消息不丢
-                log.warn("[Terminal] 写入 stdin 失败（{}），重启终端后重试一次: key={}",
-                        writeFailure.getMessage(), sessionKey);
-                currentTurn = null;
-                activityPhase = ActivityPhase.IDLE;
-                currentToolName = null;
-                restartProcess();
-                if (isAlive()) {
-                    synchronized (turn) { turn.generation = generation; }
-                    log.info("[Terminal] 终端已重启，重发本轮消息: key={}", sessionKey);
-                    writeFailure = attemptWrite(turn, json, false);   // onTurnStart 只在首轮触发一次
-                    if (writeFailure != null) {
-                        log.error("[Terminal] 重试写入 stdin 失败", writeFailure);
-                    }
-                }
-            }
-            if (writeFailure != null) {
-                currentTurn = null;
-                activityPhase = ActivityPhase.IDLE;
-                currentToolName = null;
-                lastTurnEndTime = System.currentTimeMillis();
-                String reply;
+                // turn 装配 + stdin 写入 与 steer() 的检查+写入 用同一把锁互斥，保证消息顺序
+                Exception writeFailure = attemptWrite(turn, json, attempt == 0);
                 if (writeFailure instanceof IOException) {
-                    if (!isAlive() && lastStartFailure != null && !lastStartFailure.isBlank()) {
-                        reply = "❌ 终端重启失败：" + lastStartFailure;
-                    } else {
-                        reply = "❌ 终端进程已断开，请重试";
+                    // 进程恰在写前退出（如 CLI 自更新/外部强杀）：重启终端并重试写入一次，本轮消息不丢
+                    log.warn("[Terminal] 写入 stdin 失败（{}），重启终端后重试一次: key={}",
+                            writeFailure.getMessage(), sessionKey);
+                    currentTurn = null;
+                    activityPhase = ActivityPhase.IDLE;
+                    currentToolName = null;
+                    restartProcess();
+                    if (isAlive()) {
+                        synchronized (turn) { turn.generation = generation; }
+                        log.info("[Terminal] 终端已重启，重发本轮消息: key={}", sessionKey);
+                        writeFailure = attemptWrite(turn, json, false);   // onTurnStart 只在首轮触发一次
+                        if (writeFailure != null) {
+                            log.error("[Terminal] 重试写入 stdin 失败", writeFailure);
+                        }
                     }
-                } else {
-                    log.error("[Terminal] 写入 stdin 失败", writeFailure);
-                    reply = "❌ 发送失败: " + writeFailure.getMessage();
                 }
-                listener.onTurnError(reply, false);
-                return reply;
-            }
+                if (writeFailure != null) {
+                    currentTurn = null;
+                    activityPhase = ActivityPhase.IDLE;
+                    currentToolName = null;
+                    lastTurnEndTime = System.currentTimeMillis();
+                    String reply;
+                    if (writeFailure instanceof IOException) {
+                        if (!isAlive() && lastStartFailure != null && !lastStartFailure.isBlank()) {
+                            reply = "❌ 终端重启失败：" + lastStartFailure;
+                        } else {
+                            reply = "❌ 终端进程已断开，请重试";
+                        }
+                    } else {
+                        log.error("[Terminal] 写入 stdin 失败", writeFailure);
+                        reply = "❌ 发送失败: " + writeFailure.getMessage();
+                    }
+                    listener.onTurnError(reply, false);
+                    return reply;
+                }
 
-            // 看门狗：仅兜底进程卡死/失控，不参与正常完成判定
-            ScheduledFuture<?> wd = watchdog.scheduleAtFixedRate(
-                    () -> checkWatchdog(turn), WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, TimeUnit.MILLISECONDS);
+                // 看门狗：仅兜底进程卡死/失控，不参与正常完成判定
+                ScheduledFuture<?> wd = watchdog.scheduleAtFixedRate(
+                        () -> checkWatchdog(turn), WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, TimeUnit.MILLISECONDS);
 
-            try {
-                TurnResult result = turn.future.get(HARD_TURN_TIMEOUT_MS + FUTURE_GRACE_MS, TimeUnit.MILLISECONDS);
+                TurnResult result;
+                try {
+                    result = turn.future.get(HARD_TURN_TIMEOUT_MS + FUTURE_GRACE_MS, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException e) {
+                    log.error("[Terminal] future 等待超时（看门狗应已先触发）: key={}", sessionKey);
+                    listener.onTurnError("⏰ Claude 响应超时", false);
+                    restartProcess();
+                    return "⏰ Claude 响应超时，已重启终端，请重试";
+                } catch (Exception e) {
+                    log.error("[Terminal] 等待回复失败", e);
+                    listener.onTurnError("等待回复失败: " + e.getMessage(), false);
+                    return "❌ 等待回复失败: " + e.getMessage();
+                } finally {
+                    wd.cancel(false);
+                    currentTurn = null;
+                    activityPhase = ActivityPhase.IDLE;
+                    currentToolName = null;
+                    lastTurnEndTime = System.currentTimeMillis();
+                }
+
+                if (attempt == 0 && result.idleTimeout) {
+                    // 首次空闲超时且本轮尚无正文输出/工具步骤：看门狗已重启终端，
+                    // 静默重发同一消息一次（不重复 onTurnStart、不回调 onTurnError）
+                    log.warn("[Terminal] 空闲超时，重启后自动重发本轮: key={}", sessionKey);
+                    continue;
+                }
                 return result.isError || result.aborted
                         ? (result.text != null && !result.text.isBlank() ? result.text : "❌ 本轮未成功")
                         : result.text;
-            } catch (TimeoutException e) {
-                log.error("[Terminal] future 等待超时（看门狗应已先触发）: key={}", sessionKey);
-                listener.onTurnError("⏰ Claude 响应超时", false);
-                restartProcess();
-                return "⏰ Claude 响应超时，已重启终端，请重试";
-            } catch (Exception e) {
-                log.error("[Terminal] 等待回复失败", e);
-                listener.onTurnError("等待回复失败: " + e.getMessage(), false);
-                return "❌ 等待回复失败: " + e.getMessage();
-            } finally {
-                wd.cancel(false);
-                currentTurn = null;
-                activityPhase = ActivityPhase.IDLE;
-                currentToolName = null;
-                lastTurnEndTime = System.currentTimeMillis();
             }
+            return "⏰ Claude 无响应，已重启终端，请重试";
         } finally {
             turnLock.unlock();
         }
@@ -1174,12 +1187,22 @@ public class TerminalSession {
         // 空闲判定基准必须同时包含本轮开始时间：上一轮遗留的旧 lastEventTime 绝不允许误杀本轮
         long lastActivity = Math.max(lastEventTime, turn.startTime);
         if (!toolRunning && now - lastActivity > NO_EVENT_IDLE_MS) {
-            log.error("[Terminal] stdout 静默 {}s 且无工具在执行，判定进程卡死，终止并重启", NO_EVENT_IDLE_MS / 1000);
             String partial = turn.answerText.toString();
-            turn.listener.onTurnError("⏰ Claude 无响应，可能进程卡住", false);
-            turn.future.complete(errorResult(turn,
-                    partial.isBlank() ? "⏰ Claude 无响应，已重启终端，请重试" : partial, false));
-            restartProcess();
+            if (turn.allowIdleRetry && partial.isBlank() && turn.toolSteps.isEmpty()) {
+                // 首次空闲超时且本轮尚无正文输出、无工具步骤：不向用户报错，重启终端后由 sendMessage 静默重发一次
+                log.warn("[Terminal] stdout 静默 {}s 且无工具在执行（本轮无输出），空闲超时，重启后自动重发本轮: key={}",
+                        NO_EVENT_IDLE_MS / 1000, sessionKey);
+                restartProcess();   // 必须在 future.complete 之前，确保 sendMessage 被唤醒时新进程已启动
+                TurnResult retry = errorResult(turn, "⏰ Claude 无响应，重启后自动重发本轮", false);
+                retry.idleTimeout = true;
+                turn.future.complete(retry);
+            } else {
+                log.error("[Terminal] stdout 静默 {}s 且无工具在执行，判定进程卡死，终止并重启", NO_EVENT_IDLE_MS / 1000);
+                turn.listener.onTurnError("⏰ Claude 无响应，可能进程卡住", false);
+                restartProcess();   // 先重启再完成 future，避免 sendMessage 醒来时新进程尚未启动
+                turn.future.complete(errorResult(turn,
+                        partial.isBlank() ? "⏰ Claude 无响应，已重启终端，请重试" : partial, false));
+            }
         } else if (toolRunning && now - lastActivity > NO_EVENT_IDLE_MS) {
             log.debug("[Terminal] stdout 静默但有工具在执行，豁免空闲判定");
         }
@@ -1294,6 +1317,8 @@ public class TerminalSession {
         volatile long generation;
         /** 首次写入 stdin 期间为 true：进程恰好死亡时 reader 线程等待写入结论，避免抢先把待重试的轮次判死 */
         boolean writePending;
+        /** 允许空闲超时后静默重试一次（仅 sendMessage 首轮为 true；直接构造的测试 Turn 默认 false） */
+        volatile boolean allowIdleRetry;
 
         Turn(TurnListener listener) {
             this.listener = listener;
